@@ -7,27 +7,44 @@ int main(int argc, char* argv[]) {
     char* ip_master; 
     char* puerto_master; 
     int conexion; 
+    t_paquete* paquete; 
+    char* prioridad = argv[3]; 
+    char* archivo_config = argv[1]; 
+    char* archivo_query = argv[2]; 
 
     config = iniciar_config(); 
-    config = config_create(argv[1]); 
+    config = config_create(archivo_config); 
 
 
     logger = iniciar_logger(); 
     ip_master = config_get_string_value(config, "IP_MASTER"); 
     puerto_master = config_get_string_value(config, "PUERTO_MASTER");
-    // logger = log_create("query_control.log", "log", 1, LOG_LEVEL_INFO); 
-	// log_info(logger, "log armado"); 
+    logger = log_create("query_control.log", "log", 1, LOG_LEVEL_INFO); 
     
     conexion = crear_conexion(ip_master, puerto_master); 
 
-    int envio_path = send(conexion, &argv[1], sizeof(argv[2]), 0);
-    int envio_prioridad = send(conexion, &argv[2], sizeof(argv[3]), 0); 
+    if(conexion != NULL) {
+        log_info(logger, "conexion al master exitosa. IP: %s, Puerto: %s", ip_master, puerto_master); 	
+    } else {
+        log_info(logger, "error de conexion al master."); 
+    } 
 
-    if(envio_path == -1 || envio_prioridad == -1) {
+    paquete = crear_paquete(); 
+
+    agregar_a_paquete(paquete, &archivo_config, sizeof(&archivo_config)); 
+    agregar_a_paquete(paquete, &archivo_query, sizeof(&archivo_query)); 
+
+    int envio_paquete = send(conexion, &paquete, sizeof(paquete), 0);
+    int envio_prioridad = send(conexion, &prioridad, sizeof(prioridad), 0); 
+
+    if(envio_paquete == -1 || envio_prioridad == -1) {
 		log_info(logger, "fallo el envio");
 	} else {
-		log_info(logger, "## Solicitud de ejecución de Query: %s, prioridad: %s", argv[1], argv[2]); 
+		log_info(logger, "solicitud de ejecucion de query. %s, prioridad: %s", archivo_query, prioridad);
 	}
+
+    
+
 
     return 0;
 }
