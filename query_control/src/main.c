@@ -1,6 +1,5 @@
-#include "utils/utils.h"
-#include <commons/log.h>
-#include <commons/config.h> 
+#include <utils/hello.h> 
+#include <utils/utils.h>
 
 int main(int argc, char* argv[]) {
     t_log* logger; 
@@ -10,7 +9,7 @@ int main(int argc, char* argv[]) {
     int conexion; 
 
     config = iniciar_config(); 
-    config = config_create(argv[0]); 
+    config = config_create(argv[1]); 
 
 
     logger = iniciar_logger(); 
@@ -18,11 +17,11 @@ int main(int argc, char* argv[]) {
     puerto_master = config_get_string_value(config, "PUERTO_MASTER");
     // logger = log_create("query_control.log", "log", 1, LOG_LEVEL_INFO); 
 	// log_info(logger, "log armado"); 
-
+    
     conexion = crear_conexion(ip_master, puerto_master); 
 
-    int envio_path = send(conexion, &argv[1], sizeof(argv[1]), 0);
-    int envio_prioridad = send(conexion, &argv[2], sizeof(argv[2]), 0); 
+    int envio_path = send(conexion, &argv[1], sizeof(argv[2]), 0);
+    int envio_prioridad = send(conexion, &argv[2], sizeof(argv[3]), 0); 
 
     if(envio_path == -1 || envio_prioridad == -1) {
 		log_info(logger, "fallo el envio");
@@ -31,18 +30,4 @@ int main(int argc, char* argv[]) {
 	}
 
     return 0;
-}
-
-t_log* iniciar_logger(void)
-{
-	t_log* nuevo_logger;
-
-	return nuevo_logger;
-} 
-
-t_config* iniciar_config(void)
-{
-	t_config* nuevo_config;
-
-	return nuevo_config;
 }

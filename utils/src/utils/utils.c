@@ -114,3 +114,42 @@ void liberar_conexion(int socket_cliente)
 {
 	close(socket_cliente);
 }
+
+
+t_log* iniciar_logger(void)
+{
+	t_log* nuevo_logger;
+
+	return nuevo_logger;
+}
+
+t_config* iniciar_config(void)
+{
+	t_config* nuevo_config;
+
+	return nuevo_config;
+}
+
+void terminar_programa(int conexion, t_log* logger, t_config* config)
+{
+	config_destroy(config); 
+	log_destroy(logger); 
+	close(conexion); 
+} 
+
+void paquete(int conexion)
+{
+	char* leido;
+	t_paquete* paquete;
+
+
+	leido = readline("> ");
+	if (strcmp(leido, "\0")) {
+		int bytes = send(conexion, &leido, sizeof(leido), 0);
+		if(bytes == -1) {
+			printf("fallo el envio del paquete"); 
+		}
+	}
+	free(leido); 
+	free(paquete); 
+}

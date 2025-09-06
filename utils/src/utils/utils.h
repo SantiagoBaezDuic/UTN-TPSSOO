@@ -10,7 +10,8 @@
 #include<sys/socket.h>
 #include<netdb.h>
 #include<string.h>
-#include<commons/log.h>
+#include <commons/log.h>
+#include <commons/config.h> 
 
 typedef enum
 {
@@ -31,8 +32,11 @@ typedef struct
 } t_paquete;
 
 
-
+t_log* iniciar_logger(void); 
+t_config* iniciar_config(void); 
+void terminar_programa(int conexion, t_log* logger, t_config* config);
 int crear_conexion(char* ip, char* puerto);
+void paquete(int conexion); 
 void enviar_mensaje(char* mensaje, int socket_cliente);
 t_paquete* crear_paquete(void);
 void agregar_a_paquete(t_paquete* paquete, void* valor, int tamanio);
