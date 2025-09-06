@@ -1,5 +1,7 @@
 #include "utils.h"
 #include <commons/error.h>
+#include <commons/log.h> 
+#include <commons/config.h>
 
 void* serializar_paquete(t_paquete* paquete, int bytes)
 {
