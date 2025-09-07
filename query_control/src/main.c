@@ -23,7 +23,7 @@ int main(int argc, char* argv[]) {
     
     conexion = crear_conexion(ip_master, puerto_master); 
 
-    if(conexion != NULL) {
+    if(conexion != -1) {
         log_info(logger, "conexion al master exitosa. IP: %s, Puerto: %s", ip_master, puerto_master); 	
     } else {
         log_info(logger, "error de conexion al master."); 
