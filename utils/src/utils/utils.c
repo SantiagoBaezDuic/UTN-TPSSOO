@@ -120,14 +120,14 @@ void liberar_conexion(int socket_cliente)
 
 t_log* iniciar_logger(void)
 {
-	t_log* nuevo_logger;
+	t_log* nuevo_logger = NULL;
 
 	return nuevo_logger;
 }
 
 t_config* iniciar_config(void)
 {
-	t_config* nuevo_config;
+	t_config* nuevo_config = NULL;
 
 	return nuevo_config;
 }
@@ -143,6 +143,7 @@ void paquete(int conexion)
 {
 	char* leido;
 	t_paquete* paquete;
+	paquete = NULL; 
 
 
 	leido = readline("> ");
@@ -206,7 +207,7 @@ int esperar_cliente(int socket_servidor)
 
 	// Aceptamos un nuevo cliente
 	int socket_cliente = accept(socket_servidor, NULL, NULL);
-	t_log *logger = log_create("tp0_server.log", "log", 1, LOG_LEVEL_INFO);
+	t_log *logger = log_create("tp.log", "log", 1, LOG_LEVEL_INFO);
 	log_info(logger, "Se conecto un cliente!");
 	log_destroy(logger);  
 	return socket_cliente;

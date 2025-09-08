@@ -5,9 +5,10 @@
 int main(int argc, char* argv[]) {
     t_log* logger; 
     t_config* config; 
-    t_paquete* paquete; 
-    char* ip_master; 
-    char* puerto_master; 
+    // t_paquete* paquete; 
+    t_list* lista; 
+    // char* ip_master; 
+    // char* puerto_master; 
     int conexion; 
     int master; 
 
@@ -17,14 +18,16 @@ int main(int argc, char* argv[]) {
 
     master = iniciar_servidor(); 
     conexion = esperar_cliente(master);
+
+	
     while (1) {
-		int cod_op = recibir_operacion(cliente_fd);
+		int cod_op = recibir_operacion(conexion);
 		switch (cod_op) {
 		case MENSAJE:
-			recibir_mensaje(cliente_fd);
+			recibir_mensaje(conexion);
 			break;
 		case PAQUETE:
-			lista = recibir_paquete(cliente_fd);
+			lista = recibir_paquete(conexion);
 			log_info(logger, "Me llegaron los siguientes valores:\n");
 			list_iterate(lista, (void*) iterator);
 			break;
@@ -36,10 +39,14 @@ int main(int argc, char* argv[]) {
 			break;
 		}
 	} 
-
+    
 
     
     saludar("master");
     
     return 0;
+}
+
+void iterator(char* value) {
+	log_info(logger,"%s", value);
 }
