@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 
-t_log* iniciar_worker_logger(void);
+extern t_log* worker_logger;
+extern t_config* worker_config;
 
 #endif /* WORKER_H_ */

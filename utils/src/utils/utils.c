@@ -2,6 +2,7 @@
 #include <commons/error.h>
 #include <commons/log.h> 
 #include <commons/config.h>
+#include <readline/readline.h>
 
 void* serializar_paquete(t_paquete* paquete, int bytes)
 {
@@ -33,7 +34,7 @@ int crear_conexion(char *ip, char* puerto)
 	// Ahora vamos a crear el socket.
 	int socket_cliente = 0;
 	int error = getaddrinfo(NULL, puerto, &hints, &server_info);
-	error_show(strerror(error)); 
+	error_show("%s", strerror(error));
 
 	socket_cliente = socket(server_info->ai_family,
                          server_info->ai_socktype,
@@ -42,7 +43,7 @@ int crear_conexion(char *ip, char* puerto)
 	// Ahora que tenemos el socket, vamos a conectarlo
 
 	error = connect(socket_cliente, server_info->ai_addr, server_info->ai_addrlen);
-	error_show(strerror(error));
+	error_show("%s", strerror(error));
 
 	freeaddrinfo(server_info);
 
@@ -165,7 +166,7 @@ int iniciar_servidor(void)
 {
 
 	int socket_servidor;
-	struct addrinfo hints, *servinfo, *p;
+	struct addrinfo hints, *servinfo; //Borre un *p
 
 	memset(&hints, 0, sizeof(hints));
 	hints.ai_family = AF_INET;
@@ -173,7 +174,7 @@ int iniciar_servidor(void)
 	hints.ai_flags = AI_PASSIVE;
 
 	int error = getaddrinfo(NULL, PUERTO, &hints, &servinfo);
-	error_show(strerror(error)); 
+	error_show("%s", strerror(error)); 
 
 	socket_servidor = socket(servinfo->ai_family,
                          servinfo->ai_socktype,
@@ -182,19 +183,19 @@ int iniciar_servidor(void)
 	// Creamos el socket de escucha del servidor
 
 	error = setsockopt(socket_servidor, SOL_SOCKET, SO_REUSEPORT, &(int){1}, sizeof(int));
-	error_show(strerror(error)); 
+	error_show("%s", strerror(error)); 
 
 	// Asociamos el socket a un puerto
 
 	error = bind(socket_servidor, servinfo->ai_addr, servinfo->ai_addrlen);
-	error_show(strerror(error)); 
+	error_show("%s", strerror(error)); 
 
 	
 
 	// Escuchamos las conexiones entrantes
 
 	error = listen(socket_servidor, SOMAXCONN);
-	error_show(strerror(error)); 
+	error_show("%s", strerror(error)); 
 	t_log *logger = log_create("tp0_server.log", "log", 1, LOG_LEVEL_INFO); 
 	freeaddrinfo(servinfo);
 	log_trace(logger, "Listo para escuchar a mi cliente");
