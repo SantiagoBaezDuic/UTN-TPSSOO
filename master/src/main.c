@@ -13,16 +13,25 @@ int main(int argc, char* argv[]) {
     int master; 
 
     logger = iniciar_logger(); 
+	logger = log_create("master.log", "MASTER_LOG", 1, LOG_LEVEL_DEBUG);
     config = iniciar_config(); 
     config = config_create("master.config"); 
-
-    master = iniciar_servidor(); 
+	master = iniciar_servidor(); 
     conexion = esperar_cliente(master);
+	recibir_paquete(conexion); 
+    
 
 	
     while (1) {
-		int cod_op = recibir_operacion(conexion);
+		int cod_op = recv(conexion, cod_op, sizeof(int), MSG_WAITALL); //recibir_operacion(conexion);
 		switch (cod_op) {
+		/* case 0: 
+			log_info(logger, "se conecto un query\n");
+			break;
+		case 1: 
+			log_info(logger, "se conecto un worker\n");
+			break;
+		*/
 		case MENSAJE:
 			recibir_mensaje(conexion);
 			break;
@@ -40,8 +49,10 @@ int main(int argc, char* argv[]) {
 		}
 	} 
     
+	// int conexion_worker; 
+	
 
-    
+    close(conexion); 
     saludar("master");
     
     return 0;

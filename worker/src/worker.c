@@ -5,11 +5,12 @@ int main(int argc, char* argv[]) {
     t_config *worker_config = NULL;
 
     t_log *worker_logger = NULL;
+    
 
     // worker_logger = iniciar_worker_logger();
 
     char* ip_master;
-    int puerto_master;
+    char* puerto_master;
     char puerto_master_str[6];
 
     char* ip_storage;
@@ -35,7 +36,7 @@ int main(int argc, char* argv[]) {
     }
 
     ip_master = config_get_string_value (worker_config, "IP_MASTER");
-    puerto_master = config_get_int_value (worker_config, "PUERTO_MASTER");
+    puerto_master = config_get_string_value (worker_config, "PUERTO_MASTER");
     snprintf(puerto_master_str, sizeof(puerto_master_str), "%d", puerto_master);
 
     ip_storage = config_get_string_value (worker_config, "IP_STORAGE");
@@ -62,15 +63,38 @@ int main(int argc, char* argv[]) {
     log_info(worker_logger, "PATH_SCRIPTS: %s", scripts_path);
     log_info(worker_logger, "LOG_LEVEL: %s", log_level);
 
-    // int conexion_master;
+    int conexion_master;
 
-    // conexion_master = crear_conexion(ip_master, puerto_master);
+    conexion_master = crear_conexion(ip_master, puerto_master);
+
+    // verifico la conexion 
+
+    if(conexion_master != -1) {
+        log_info(logger, "conexion al master exitosa. IP: %s, Puerto: %s", ip_master, puerto_master); 	
+    } else {
+        log_info(logger, "error de conexion al master."); 
+    } 
+
+    // creo el paquete 
+    t_paquete* paquete = crear_paquete(); 
+
+    // agrego al paquete 
+    agregar_a_paquete(paquete, &ip_master, sizeof(&ip_master)); 
+    agregar_a_paquete(paquete, &puerto_master, sizeof(&puerto_master)); 
+
+    int envio_paquete = send(conexion_master, &paquete, sizeof(paquete), 1);
+
+    if(envio_paquete == -1) {
+		log_info(logger, "fallo el envio");
+	} else {
+		log_info(logger, "se envio");
+	}
 
     // int conexion_storage;
 
     // conexion_storage = crear_conexion(ip_storage, puerto_master);
 
-    // liberar_conexion(conexion_master);
+    liberar_conexion(conexion_master);
     // liberar_conexion(conexion_storage);
     
     saludar("worker");

@@ -195,11 +195,8 @@ int iniciar_servidor(void)
 	// Escuchamos las conexiones entrantes
 
 	error = listen(socket_servidor, SOMAXCONN);
-	error_show("%s", strerror(error)); 
-	t_log *logger = log_create("tp0_server.log", "log", 1, LOG_LEVEL_INFO); 
+	error_show("%s", strerror(error));  
 	freeaddrinfo(servinfo);
-	log_trace(logger, "Listo para escuchar a mi cliente");
-	log_destroy(logger);  
 	return socket_servidor;
 }
 
