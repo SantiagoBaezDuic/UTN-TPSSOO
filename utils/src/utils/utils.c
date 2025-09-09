@@ -33,7 +33,8 @@ int crear_conexion(char *ip, char* puerto)
 
 	// Ahora vamos a crear el socket.
 	int socket_cliente = 0;
-	int error = getaddrinfo(NULL, puerto, &hints, &server_info);
+	// cambie NULL por ip 
+	int error = getaddrinfo(ip, puerto, &hints, &server_info);
 	error_show("%s", strerror(error));
 
 	socket_cliente = socket(server_info->ai_family,
@@ -149,7 +150,8 @@ void paquete(int conexion)
 
 	leido = readline("> ");
 	if (strcmp(leido, "\0")) {
-		int bytes = send(conexion, &leido, sizeof(leido), 0);
+		// cambie el & del leido y cambie el sizeof por un strlen
+		int bytes = send(conexion, leido, strlen(leido) + 1, 0);
 		if(bytes == -1) {
 			printf("fallo el envio del paquete"); 
 		}
@@ -263,3 +265,26 @@ t_list* recibir_paquete(int socket_cliente)
 	free(buffer);
 	return valores;
 }
+
+// funciones de serializacion 
+
+/*
+t_paquete* deserializar_paquete(int socket_fd) {
+    t_paquete* paquete = malloc(sizeof(t_paquete));
+
+    // 1. Recibir el código de operación
+    recv(socket_fd, &(paquete->codigo_operacion), sizeof(int), MSG_WAITALL);
+
+    // 2. Recibir el tamaño del buffer
+    recv(socket_fd, &(paquete->buffer->size), sizeof(int), MSG_WAITALL);
+
+    // 3. Reservar memoria para el buffer
+    paquete->buffer = malloc(paquete->buffer->size);
+
+    // 4. Recibir el contenido del buffer
+    recv(socket_fd, paquete->buffer, paquete->buffer->size, MSG_WAITALL);
+
+    return paquete;
+}
+
+*/

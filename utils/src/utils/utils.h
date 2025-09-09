@@ -50,7 +50,7 @@ void eliminar_paquete(t_paquete* paquete);
 
 // parte server 
 
-#define PUERTO "4444"
+#define PUERTO "9001"
 
 
 extern t_log* logger;
@@ -62,3 +62,8 @@ t_list* recibir_paquete(int);
 void recibir_mensaje(int);
 int recibir_operacion(int);
 void iterator(char* value);
+
+// serealizacion 
+
+void* serializar_paquete(t_paquete* paquete, int bytes);  
+t_paquete* deserializar_paquete(int socket_fd); 

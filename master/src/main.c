@@ -5,7 +5,7 @@
 int main(int argc, char* argv[]) {
     t_log* logger; 
     t_config* config; 
-    // t_paquete* paquete; 
+    t_paquete* paquete; 
     t_list* lista; 
     // char* ip_master; 
     // char* puerto_master; 
@@ -13,32 +13,25 @@ int main(int argc, char* argv[]) {
     int master; 
 
     logger = iniciar_logger(); 
-	logger = log_create("master.log", "MASTER_LOG", 1, LOG_LEVEL_DEBUG);
+	logger = log_create("master.log", "log", 1, LOG_LEVEL_INFO);
     config = iniciar_config(); 
     config = config_create("master.config"); 
-	master = iniciar_servidor(); 
-    conexion = esperar_cliente(master);
-	recibir_paquete(conexion); 
+	
     
 
+	master = iniciar_servidor(); 
+	conexion = esperar_cliente(master);
 	
     while (1) {
-		int cod_op = recv(conexion, cod_op, sizeof(int), MSG_WAITALL); //recibir_operacion(conexion);
+		int cod_op = recibir_operacion(conexion); //recibir_operacion(conexion);
 		switch (cod_op) {
-		/* case 0: 
-			log_info(logger, "se conecto un query\n");
-			break;
-		case 1: 
-			log_info(logger, "se conecto un worker\n");
-			break;
-		*/
 		case MENSAJE:
 			recibir_mensaje(conexion);
 			break;
 		case PAQUETE:
 			lista = recibir_paquete(conexion);
 			log_info(logger, "Me llegaron los siguientes valores:\n");
-			list_iterate(lista, (void*) iterator);
+			list_iterate(lista, iterator);
 			break;
 		case -1:
 			log_error(logger, "el cliente se desconecto. Terminando servidor");
@@ -53,7 +46,6 @@ int main(int argc, char* argv[]) {
 	
 
     close(conexion); 
-    saludar("master");
     
     return 0;
 }
