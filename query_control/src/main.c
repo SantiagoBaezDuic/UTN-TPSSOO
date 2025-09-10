@@ -20,7 +20,9 @@ int main(int argc, char* argv[]) {
 
 
     logger = iniciar_logger(); 
-    logger = log_create("query_control.log", "log", 0, LOG_LEVEL_INFO); 
+    char* log_level = strdup(config_get_string_value(config, "LOG_LEVEL"));
+    logger = log_create("query_control.log", "log", 0, parse_level(log_level)); 
+
     ip_master = config_get_string_value(config, "IP_MASTER"); 
     puerto_master = config_get_string_value(config, "PUERTO_MASTER");
 

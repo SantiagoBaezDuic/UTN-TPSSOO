@@ -66,4 +66,7 @@ void iterator(char* value);
 // serealizacion 
 
 void* serializar_paquete(t_paquete* paquete, int bytes);  
-t_paquete* deserializar_paquete(int socket_fd); 
+
+// log_level 
+
+t_log_level parse_level(char* level_str); 

@@ -266,7 +266,17 @@ t_list* recibir_paquete(int socket_cliente)
 	return valores;
 }
 
-// funciones de serializacion 
+// funciones para el log_level 
+
+t_log_level parse_level(char* level_str) {
+    if (strcmp(level_str, "INFO") == 0) return LOG_LEVEL_INFO;
+    if (strcmp(level_str, "DEBUG") == 0) return LOG_LEVEL_DEBUG;
+    if (strcmp(level_str, "ERROR") == 0) return LOG_LEVEL_ERROR;
+    if (strcmp(level_str, "TRACE") == 0) return LOG_LEVEL_TRACE;
+    if (strcmp(level_str, "WARNING") == 0) return LOG_LEVEL_WARNING;
+    return LOG_LEVEL_INFO; // default
+}
+
 
 /*
 t_paquete* deserializar_paquete(int socket_fd) {

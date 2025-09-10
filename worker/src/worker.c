@@ -23,17 +23,19 @@ int main(int argc, char* argv[]) {
     char* scripts_path;
     char* log_level;
 
-    worker_logger = log_create("worker.log","WORKER_LOG",1,LOG_LEVEL_DEBUG);
-    if (worker_logger == NULL){
-        perror("No se pudo crear el log");
-        exit(EXIT_FAILURE);
-    };
-
     worker_config = config_create("worker.config");
     if (worker_config == NULL){
         perror("No se pudo generar config");
         exit(EXIT_FAILURE);
     }
+
+    log_level = config_get_string_value(worker_config, "LOG_LEVEL"); 
+    worker_logger = log_create("worker.log","WORKER_LOG",1,parse_level(log_level));
+    if (worker_logger == NULL){
+        perror("No se pudo crear el log");
+        exit(EXIT_FAILURE);
+    };
+
 
     ip_master = config_get_string_value (worker_config, "IP_MASTER");
     puerto_master = config_get_string_value (worker_config, "PUERTO_MASTER");

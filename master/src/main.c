@@ -12,16 +12,16 @@ int main(int argc, char* argv[]) {
     int conexion; 
     int master; 
 
-    logger = iniciar_logger(); 
-	logger = log_create("master.log", "log", 1, LOG_LEVEL_INFO);
     config = iniciar_config(); 
     config = config_create("master.config"); 
+	char* log_level = config_get_string_value(config, "LOG_LEVEL"); 
+    logger = iniciar_logger(); 
+	logger = log_create("master.log", "log", 1, parse_level(log_level));
 	
     
 
 	master = iniciar_servidor(); 
-	conexion = esperar_cliente(master);
-	
+	conexion = esperar_cliente(master);	
 		int cod_op = recibir_operacion(conexion); //recibir_operacion(conexion);
 		switch (cod_op) {
 		case MENSAJE:
