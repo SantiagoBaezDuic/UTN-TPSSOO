@@ -29,7 +29,7 @@ int main(int argc, char* argv[]) {
     } else if(ip_master == NULL) {
         log_error(logger, "no se pudo leer la ip del master"); 
     } else if(puerto_master == NULL) {
-        log_error(logger, "no se pudo leer el puerto del master");  ̣
+        log_error(logger, "no se pudo leer el puerto del master"); 
     }
     
     conexion = crear_conexion(ip_master, puerto_master); 

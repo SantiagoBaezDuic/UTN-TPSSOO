@@ -22,7 +22,6 @@ int main(int argc, char* argv[]) {
 	master = iniciar_servidor(); 
 	conexion = esperar_cliente(master);
 	
-    while (1) {
 		int cod_op = recibir_operacion(conexion); //recibir_operacion(conexion);
 		switch (cod_op) {
 		case MENSAJE:
@@ -31,7 +30,8 @@ int main(int argc, char* argv[]) {
 		case PAQUETE:
 			lista = recibir_paquete(conexion);
 			log_info(logger, "Me llegaron los siguientes valores:\n");
-			// list_iterate(lista, iterator);
+			// t_paquete* archivo = list_get(lista, 1); 
+			log_info(logger, "archivo a ejecutar: %s", lista); 
 			break;
 		case -1:
 			log_error(logger, "el cliente se desconecto. Terminando servidor");
@@ -40,7 +40,7 @@ int main(int argc, char* argv[]) {
 			log_warning(logger,"Operacion desconocida. No quieras meter la pata");
 			break;
 		}
-	} 
+	
     
 	// int conexion_worker; 
 	
@@ -50,6 +50,8 @@ int main(int argc, char* argv[]) {
     return 0;
 }
 
+/*
 void iterator(char* value) {
 	log_info(logger,"%s", value);
 }
+*/ 
