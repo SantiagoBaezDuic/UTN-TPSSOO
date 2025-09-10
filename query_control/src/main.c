@@ -7,7 +7,8 @@ int main(int argc, char* argv[]) {
     char* ip_master; 
     char* puerto_master; 
     int conexion; 
-    t_paquete* paquete; 
+    t_paquete* paquete_archivo; 
+    t_paquete* paquete_prioridad; 
     char* prioridad = argv[3]; 
     char* archivo_config = argv[1]; 
     char* archivo_query = argv[2]; 
@@ -15,11 +16,21 @@ int main(int argc, char* argv[]) {
     config = iniciar_config(); 
     config = config_create(archivo_config); 
 
+    
+
 
     logger = iniciar_logger(); 
     logger = log_create("query_control.log", "log", 0, LOG_LEVEL_INFO); 
     ip_master = config_get_string_value(config, "IP_MASTER"); 
     puerto_master = config_get_string_value(config, "PUERTO_MASTER");
+
+    if(config == NULL) {
+        log_error(logger, "no se puede abrir el archivo de configuracion");
+    } else if(ip_master == NULL) {
+        log_error(logger, "no se pudo leer la ip del master"); 
+    } else if(puerto_master == NULL) {
+        log_error(logger, "no se pudo leer el puerto del master");  ̣
+    }
     
     conexion = crear_conexion(ip_master, puerto_master); 
 
@@ -33,22 +44,38 @@ int main(int argc, char* argv[]) {
 
     // int bytes = send(conexion, &handshake, sizeof(int32_t), 0); 
 
-    paquete = crear_paquete(); 
+    paquete_archivo = crear_paquete(); 
+    paquete_prioridad = crear_paquete(); 
 
-    agregar_a_paquete(paquete, archivo_config, sizeof(archivo_config)); 
-    agregar_a_paquete(paquete, archivo_query, sizeof(archivo_query)); 
-    enviar_paquete(paquete, conexion); 
-    // int envio_paquete = send(conexion, paquete, sizeof(paquete), 0);
-    // int envio_prioridad = send(conexion, &prioridad, sizeof(prioridad), 0); 
+    agregar_a_paquete(paquete_archivo, archivo_query, sizeof(archivo_query)); 
+    agregar_a_paquete(paquete_prioridad, prioridad, sizeof(prioridad)); 
+    enviar_paquete(paquete_archivo, conexion); 
+    enviar_paquete(paquete_prioridad, conexion); 
+	
+    // se mando a ejecutar el archivo a master 
 
-    
-    /*if(!envio_paquete || !envio_prioridad || !envio_paquete) {
-		log_info(logger, "fallo el envio");
-	} else {
-		log_info(logger, "solicitud de ejecucion de query. %s, prioridad: %s", archivo_query, prioridad);
-	}
-    */ 
+	log_info(logger, "solicitud de ejecucion de query. %s, prioridad: %s", archivo_query, prioridad);
+	
 
+    // Queda a la espera de los mensajes del master 
+
+    recibir_mensaje(conexion); 
+
+    while(1) {
+        int cod_op = recibir_operacion(conexion); 
+        switch(cod_op)
+        {
+            case MENSAJE: 
+                recibir_mensaje(conexion); 
+                break; 
+            case PAQUETE: 
+                recibir_paquete(conexion); 
+            case -1: 
+                log_info(logger,"Query finalizada - No se recibe mas informacion de master"); 
+                terminar_programa(conexion, logger, config); 
+                break; 
+        }
+    }
 
     return 0;
 }
