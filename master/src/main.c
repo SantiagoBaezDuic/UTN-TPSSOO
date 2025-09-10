@@ -24,7 +24,10 @@ int main(int argc, char* argv[]) {
 		int cod_op = recibir_operacion(conexion);
 		switch (cod_op) {
 		case MENSAJE:
-			recibir_mensaje(conexion);
+			char* message = recibir_mensaje(conexion);
+			log_info(logger, "Se recibio un MENSAJE del cliente"); //log para asegurarnos que se recibio un mensaje (log no obligatorio).
+			log_info(logger, "El MENSAJE contenia:  %s", msg);     //para ver el contenido del mensaje recibido (log no obligatorio).
+			free(msg);
 			break;
 		case PAQUETE:
 			lista = recibir_paquete(conexion);
