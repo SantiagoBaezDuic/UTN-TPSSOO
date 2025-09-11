@@ -69,4 +69,7 @@ void* serializar_paquete(t_paquete* paquete, int bytes);
 
 // log_level 
 
-t_log_level parse_level(char* level_str); 
+t_log_level parse_level(char* level_str);
+
+//atender_cliente
+void* atender_cliente(void* arg);

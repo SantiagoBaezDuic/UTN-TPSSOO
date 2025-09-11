@@ -4,6 +4,8 @@
 #include <commons/config.h>
 #include <readline/readline.h>
 
+enum { QUERY_CONTROL = 0, WORKER = 1 };
+
 void* serializar_paquete(t_paquete* paquete, int bytes)
 {
 	void * magic = malloc(bytes);
@@ -275,8 +277,29 @@ t_log_level parse_level(char* level_str) {
     if (strcmp(level_str, "TRACE") == 0) return LOG_LEVEL_TRACE;
     if (strcmp(level_str, "WARNING") == 0) return LOG_LEVEL_WARNING;
     return LOG_LEVEL_INFO; // default
-}
+} 
 
+// funciones de atender cliente
+
+void* atender_cliente(void* arg) {
+	t_log *logger = log_create("master.log", "TEST_LOG", 1, LOG_LEVEL_INFO);
+    int fd_cliente = *((int*)arg);
+    int tipo;
+    recv(fd_cliente, &tipo, sizeof(tipo), 0);
+	log_info(logger, "Se conecto un cliente de tipo %d", tipo);
+    /* if (tipo == QUERY_CONTROL) {
+		t_list* lista = recibir_paquete(fd_cliente);
+		char* archivo_query = list_get(lista, 1);
+		solicitar_worker(archivo_query); 
+    } else if (tipo == WORKER) {
+		// lógica para worker
+    }
+    // ...
+	log_destroy(logger);
+    close(fd_cliente);
+    free(arg); */
+    return NULL;
+}
 
 /*
 t_paquete* deserializar_paquete(int socket_fd) {
