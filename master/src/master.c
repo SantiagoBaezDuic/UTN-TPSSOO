@@ -1,6 +1,7 @@
 #include <utils/hello.h>
 #include <utils/utils.h> 
 #include <pthread.h> 
+#include <commons/collections/list.h> 
 
 
 int main(int argc, char* argv[]) {
@@ -8,14 +9,17 @@ int main(int argc, char* argv[]) {
     t_config* config; 
     t_paquete* paquete; 
     t_list* lista; 
-    // char* ip_master; 
-    // char* puerto_master; 
+    exec = create_list();
+	ready = create_list();
+	exit = create_list();
     int conexion; 
     int master; 
+	char* algoritmo; 
 
     config = config_create("master.config"); 
 	char* log_level = config_get_string_value(config, "LOG_LEVEL"); 
 	logger = log_create("master.log", "log", 1, parse_level(log_level));
+	algoritmo = config_get_string_value(config, "ALGORITMO_PLANIFICACION");
 	
     
 
