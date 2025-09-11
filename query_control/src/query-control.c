@@ -45,7 +45,11 @@ int main(int argc, char* argv[]) {
 
     log_info(logger, "conexion al master exitosa. IP: %s, Puerto: %s", ip_master, puerto_master);
     
-    int bytes = send(conexion, &handshake, sizeof(int), 0);
+    int bytes = send(conexion, &handshake, sizeof(int), 0); 
+
+    if(bytes == 0) {
+        log_error(logger, "error al enviar el handshake al master"); 
+    }
 
     paquete_archivo = crear_paquete(); 
     paquete_prioridad = crear_paquete(); 
@@ -80,8 +84,6 @@ int main(int argc, char* argv[]) {
         }
     }
 
-    liberar_conexion(conexion);
-    log_destroy(logger);
     config_destroy(config);
 
     return 0;

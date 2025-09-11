@@ -13,24 +13,22 @@ int main(int argc, char* argv[]) {
     int conexion; 
     int master; 
 
-    config = iniciar_config(); 
     config = config_create("master.config"); 
 	char* log_level = config_get_string_value(config, "LOG_LEVEL"); 
-    
 	logger = log_create("master.log", "log", 1, parse_level(log_level));
 	
     
 
 	master = iniciar_servidor(); 
-	conexion = esperar_cliente(master);	
+	// conexion = esperar_cliente(master);	
 
 	
-	int cod_op = recibir_operacion(conexion); //recibir_operacion(conexion);
+	// int cod_op = recibir_operacion(conexion); //recibir_operacion(conexion);
 
 	while (1) {
      pthread_t thread;
      int *fd_conexion_ptr = malloc(sizeof(int));
-     *fd_conexion_ptr = accept(conexion, NULL, NULL);
+     *fd_conexion_ptr = accept(master, NULL, NULL);
 	 
 	 pthread_create(&thread,
 				 NULL,
@@ -57,6 +55,7 @@ int main(int argc, char* argv[]) {
 }
 	*/
 
+	/*
 	switch (cod_op) {
 		case MENSAJE:
 			recibir_mensaje(conexion);
@@ -73,12 +72,11 @@ int main(int argc, char* argv[]) {
 			log_warning(logger,"Operacion desconocida. No quieras meter la pata");
 			break;
 	}
-	
+	*/
     
 	// int conexion_worker; 
 	
-
-    close(conexion); 
+	config_destroy(config);
     
     return 0;
 }

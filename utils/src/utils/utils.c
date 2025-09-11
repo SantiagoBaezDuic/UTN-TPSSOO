@@ -287,6 +287,8 @@ void* atender_cliente(void* arg) {
     int tipo;
     recv(fd_cliente, &tipo, sizeof(tipo), 0);
 	log_info(logger, "Se conecto un cliente de tipo %d", tipo);
+	log_destroy(logger);
+	close(fd_cliente);
     /* if (tipo == QUERY_CONTROL) {
 		t_list* lista = recibir_paquete(fd_cliente);
 		char* archivo_query = list_get(lista, 1);
