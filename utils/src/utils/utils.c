@@ -3,6 +3,7 @@
 #include <commons/log.h>
 #include <commons/config.h>
 #include <readline/readline.h>
+#include <commons/collections/queue.h>
 
 enum
 {
@@ -289,47 +290,67 @@ t_log_level parse_level(char *level_str)
 
 // funciones de atender cliente
 
-void *atender_cliente(void *arg)
+void *atender_query(void *arg)
 {
 	t_attend_client_data *data = (t_attend_client_data *)arg;
 	int fd_cliente = data->socket_cliente;
 	t_log *logger = data->logger;
-
-	int tipo;
-	recv(fd_cliente, &tipo, sizeof(tipo), 0);
-	log_info(logger, "Se conecto un cliente de tipo %d", tipo);
-	close(fd_cliente);
-	/* if (tipo == QUERY_CONTROL) {
-		t_list* lista = recibir_paquete(fd_cliente);
-		char* archivo_query = list_get(lista, 1);
-		solicitar_worker(archivo_query);
-	} else if (tipo == WORKER) {
-		// lógica para worker
-	}
-	// ...
-	log_destroy(logger);
-	close(fd_cliente);
-	free(arg); */
+	log_info(logger, "Atendiendo a un nuevo QUERY");
+	t_tarea* solicitud = recibir_tarea(fd_cliente);
+	log_info(logger, "Recibi una tarea con file: %s", solicitud->file_path);
+	queue_push(data->cola_tareas, solicitud);
+	close(fd_cliente); 
+	free(data);
 	return NULL;
 }
 
-/*
-t_paquete* deserializar_paquete(int socket_fd) {
-	t_paquete* paquete = malloc(sizeof(t_paquete));
-
-	// 1. Recibir el código de operación
-	recv(socket_fd, &(paquete->codigo_operacion), sizeof(int), MSG_WAITALL);
-
-	// 2. Recibir el tamaño del buffer
-	recv(socket_fd, &(paquete->buffer->size), sizeof(int), MSG_WAITALL);
-
-	// 3. Reservar memoria para el buffer
-	paquete->buffer = malloc(paquete->buffer->size);
-
-	// 4. Recibir el contenido del buffer
-	recv(socket_fd, paquete->buffer, paquete->buffer->size, MSG_WAITALL);
-
-	return paquete;
+void *atender_worker(void *arg)
+{
+	t_attend_client_data *data = (t_attend_client_data *)arg;
+	int fd_cliente = data->socket_cliente;
+	t_log *logger = data->logger;
+	t_tarea* tarea;
+	log_info(logger, "Atendiendo a un nuevo WORKER");
+	log_info(logger, "Tareas en cola: %d", queue_size(data->cola_tareas));
+	tarea = queue_pop(data->cola_tareas);
+	log_info(logger, "PRIORIDAD DE LA TAREA A ENVIAR %d", tarea->prioridad);
+	enviar_tarea(fd_cliente, tarea);
+	log_info(logger, "Envie una tarea con file: %s", tarea->file_path);
+	free(tarea);
+	close(fd_cliente);
+	free(data);
+	return NULL;
 }
 
-*/
+t_tarea* recibir_tarea(int socket_master) {
+    t_tarea* tarea = malloc(sizeof(t_tarea));
+
+    // Recibir prioridad
+    recv(socket_master, &(tarea->prioridad), sizeof(int), MSG_WAITALL);
+
+    // Recibir fd_socket
+    recv(socket_master, &(tarea->fd_socket), sizeof(int), MSG_WAITALL);
+
+    // Recibir longitud del string
+    int len;
+    recv(socket_master, &len, sizeof(int), MSG_WAITALL);
+
+    // Reservar memoria y recibir string
+    tarea->file_path = malloc(len);
+    recv(socket_master, tarea->file_path, len, MSG_WAITALL);
+
+    return tarea;
+}
+
+void enviar_tarea(int socket_worker, t_tarea* tarea) {
+    // Mandamos prioridad
+    send(socket_worker, &(tarea->prioridad), sizeof(int), 0);
+
+    // Mandamos fd_socket
+    send(socket_worker, &(tarea->fd_socket), sizeof(int), 0);
+
+    // Mandamos string: primero la longitud, luego el contenido
+    int len = strlen(tarea->file_path) + 1; // +1 para '\0'
+    send(socket_worker, &len, sizeof(int), 0);
+    send(socket_worker, tarea->file_path, len, 0);
+}

@@ -62,7 +62,7 @@ int main(int argc, char *argv[])
     iniciar_config_storage();
     iniciar_logger_storage();
     leer_config();
-    logear_config();
+    // logear_config();
 
     storage_server = iniciar_servidor(puerto_escucha);
 
@@ -73,11 +73,11 @@ int main(int argc, char *argv[])
         thread_data->socket_cliente = accept(storage_server, NULL, NULL);
         thread_data->logger = storage_logger;
 
-        pthread_create(&thread,
-                       NULL,
-                       (void *)atender_cliente,
-                       thread_data);
-        pthread_detach(thread);
+        // pthread_create(&thread,
+        //                NULL,
+        //                (void *)atender_cliente,
+        //                thread_data);
+        // pthread_detach(thread);
     }
 
     config_destroy(storage_config);

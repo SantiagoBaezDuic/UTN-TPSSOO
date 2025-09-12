@@ -14,6 +14,7 @@
 #include <commons/config.h>
 #include <assert.h>
 #include <commons/collections/list.h>
+#include <commons/collections/queue.h>
 
 typedef enum
 {
@@ -32,6 +33,17 @@ typedef struct
 	op_code codigo_operacion;
 	t_buffer *buffer;
 } t_paquete;
+
+typedef struct {
+	int prioridad;
+	int fd_socket;
+	char* file_path;
+} t_tarea;
+
+typedef struct {
+    int fd_socket;
+    bool disponible;
+} t_worker;
 
 t_log *iniciar_logger(void);
 t_config *iniciar_config(void);
@@ -75,6 +87,12 @@ typedef struct
 {
 	int socket_cliente;
 	t_log *logger;
+	t_queue* cola_tareas;
 } t_attend_client_data;
 
-void *atender_cliente(void *arg);
+void *atender_query(void *arg);
+void *atender_worker(void *arg);
+
+// tareas
+void enviar_tarea(int socket_fd, t_tarea* tarea);
+t_tarea* recibir_tarea(int socket_fd);

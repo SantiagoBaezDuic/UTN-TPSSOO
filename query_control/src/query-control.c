@@ -4,7 +4,7 @@
 
 
 int main(int argc, char* argv[]) {
-    int* handshake = 0;
+    int handshake = 0;
     t_log* logger; 
     t_config* config; 
     char* ip_master; 
@@ -15,6 +15,7 @@ int main(int argc, char* argv[]) {
     char* prioridad = argv[3]; 
     char* archivo_config = argv[1]; 
     char* archivo_query = argv[2]; 
+    t_tarea* tarea = malloc(sizeof(t_tarea)); 
 
     config = iniciar_config(); 
     config = config_create(archivo_config); 
@@ -45,7 +46,7 @@ int main(int argc, char* argv[]) {
 
     log_info(logger, "conexion al master exitosa. IP: %s, Puerto: %s", ip_master, puerto_master);
     
-    int bytes = send(conexion, &handshake, sizeof(int), 0); 
+    int bytes = send(conexion, &handshake, sizeof(int), 0);
 
     if(bytes == 0) {
         log_error(logger, "error al enviar el handshake al master"); 
@@ -54,11 +55,18 @@ int main(int argc, char* argv[]) {
     paquete_archivo = crear_paquete(); 
     paquete_prioridad = crear_paquete(); 
 
+    tarea->file_path = archivo_query; 
+    tarea->prioridad = atoi(prioridad);
+    tarea->fd_socket = conexion;
+
+    enviar_tarea(conexion, tarea);
+    free(tarea);
+    /*
     agregar_a_paquete(paquete_archivo, archivo_query, sizeof(archivo_query)); 
     agregar_a_paquete(paquete_prioridad, prioridad, sizeof(prioridad)); 
     enviar_paquete(paquete_archivo, conexion); 
     enviar_paquete(paquete_prioridad, conexion); 
-	
+	*/
     // se mando a ejecutar el archivo a master 
 
 	log_info(logger, "solicitud de ejecucion de query. %s, prioridad: %s", archivo_query, prioridad);
