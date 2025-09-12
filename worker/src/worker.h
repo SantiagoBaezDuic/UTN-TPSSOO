@@ -7,7 +7,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 
-extern t_log* worker_logger;
-extern t_config* worker_config;
+extern t_log* storage_logger;
+extern t_config* storage_config;
 
 #endif /* WORKER_H_ */

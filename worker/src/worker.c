@@ -3,11 +3,9 @@
 // Definición de variables globales
 char *ip_master;
 char *puerto_master;
-char puerto_master_str[6];
 
 char *ip_storage;
-int puerto_storage;
-char puerto_storage_str[6];
+char *puerto_storage;
 
 int storage_size;
 int storage_delay;
@@ -15,24 +13,24 @@ char *replacement_algorithm;
 char *scripts_path;
 char *log_level;
 
-t_config *worker_config = NULL;
+t_config *storage_config = NULL;
 
-t_log *worker_logger = NULL;
+t_log *storage_logger = NULL;
 
-void iniciar_config_worker()
+void iniciar_config_storage()
 {
-    worker_config = config_create("worker.config");
-    if (worker_config == NULL)
+    storage_config = config_create("worker.config");
+    if (storage_config == NULL)
     {
         perror("No se pudo generar config");
         exit(EXIT_FAILURE);
     }
 };
 
-void iniciar_logger_worker(){
-    log_level = config_get_string_value(worker_config, "LOG_LEVEL");
-    worker_logger = log_create("worker.log", "WORKER_LOG", 1, parse_level(log_level));
-    if (worker_logger == NULL)
+void iniciar_logger_storage(){
+    log_level = config_get_string_value(storage_config, "LOG_LEVEL");
+    storage_logger = log_create("worker.log", "WORKER_LOG", 1, parse_level(log_level));
+    if (storage_logger == NULL)
     {
         perror("No se pudo crear el log");
         exit(EXIT_FAILURE);
@@ -41,48 +39,56 @@ void iniciar_logger_worker(){
 
 void leer_config()
 {
-    ip_master = config_get_string_value(worker_config, "IP_MASTER");
-    puerto_master = config_get_string_value(worker_config, "PUERTO_MASTER");
-    snprintf(puerto_master_str, sizeof(puerto_master_str), "%s", puerto_master);
+    ip_master = config_get_string_value(storage_config, "IP_MASTER");
+    puerto_master = config_get_string_value(storage_config, "PUERTO_MASTER");
 
-    ip_storage = config_get_string_value(worker_config, "IP_STORAGE");
-    puerto_storage = config_get_int_value(worker_config, "PUERTO_STORAGE");
-    snprintf(puerto_storage_str, sizeof(puerto_storage_str), "%d", puerto_storage);
+    ip_storage = config_get_string_value(storage_config, "IP_STORAGE");
+    puerto_storage = config_get_string_value(storage_config, "PUERTO_STORAGE");
 
-    storage_size = config_get_int_value(worker_config, "TAM_MEMORIA");
-    storage_delay = config_get_int_value(worker_config, "RETARDO_MEMORIA");
-    replacement_algorithm = config_get_string_value(worker_config, "ALGORITMO_REEMPLAZO");
-    scripts_path = config_get_string_value(worker_config, "PATH_SCRIPTS");
-    log_level = config_get_string_value(worker_config, "LOG_LEVEL");
+    storage_size = config_get_int_value(storage_config, "TAM_MEMORIA");
+    storage_delay = config_get_int_value(storage_config, "RETARDO_MEMORIA");
+    replacement_algorithm = config_get_string_value(storage_config, "ALGORITMO_REEMPLAZO");
+    scripts_path = config_get_string_value(storage_config, "PATH_SCRIPTS");
+    log_level = config_get_string_value(storage_config, "LOG_LEVEL");
 };
 
 void logear_config(){
-    log_info(worker_logger, "IP_MASTER: %s", ip_master);
-    log_info(worker_logger, "PUERTO_MASTER: %s", puerto_master);
-    log_info(worker_logger, "PUERTO_MASTER_STR: %s", puerto_master_str);
+    log_info(storage_logger, "IP_MASTER: %s", ip_master);
+    log_info(storage_logger, "PUERTO_MASTER: %s", puerto_master);
 
-    log_info(worker_logger, "IP_STORAGE: %s", ip_storage);
-    log_info(worker_logger, "PUERTO_STORAGE: %d", puerto_storage);
-    log_info(worker_logger, "PUERTO_STORAGE_STR: %s", puerto_storage_str);
+    log_info(storage_logger, "IP_STORAGE: %s", ip_storage);
+    log_info(storage_logger, "PUERTO_STORAGE: %s", puerto_storage);
 
-    log_info(worker_logger, "TAM_MEMORIA: %d", storage_size);
-    log_info(worker_logger, "RETARDO_MEMORIA: %d", storage_delay);
-    log_info(worker_logger, "ALGORITMO_REEMPLAZO: %s", replacement_algorithm);
-    log_info(worker_logger, "PATH_SCRIPTS: %s", scripts_path);
-    log_info(worker_logger, "LOG_LEVEL: %s", log_level);
+    log_info(storage_logger, "TAM_MEMORIA: %d", storage_size);
+    log_info(storage_logger, "RETARDO_MEMORIA: %d", storage_delay);
+    log_info(storage_logger, "ALGORITMO_REEMPLAZO: %s", replacement_algorithm);
+    log_info(storage_logger, "PATH_SCRIPTS: %s", scripts_path);
+    log_info(storage_logger, "LOG_LEVEL: %s", log_level);
 };
 
 int main(int argc, char *argv[])
 {
     int handshake = 1;
 
-    iniciar_config_worker();
+    iniciar_config_storage();
     leer_config();
-
-    iniciar_logger_worker();
-
-
+    iniciar_logger_storage();
     logear_config();
+
+    int conexion_storage;
+
+    conexion_storage = crear_conexion(ip_storage, puerto_storage);
+
+    if (conexion_storage != -1)
+    {
+        log_info(storage_logger, "Conexion al Storage exitosa. IP: %s, Puerto: %s", ip_storage, puerto_storage);
+    }
+    else
+    {
+        log_info(storage_logger, "Error de conexion al Storage.");
+    }
+
+    int handshake_storage = send(conexion_storage, &handshake, sizeof(int), 0);
 
     int conexion_master;
 
@@ -90,41 +96,19 @@ int main(int argc, char *argv[])
 
     if (conexion_master != -1)
     {
-        log_info(worker_logger, "Conexion al Master exitosa. IP: %s, Puerto: %s", ip_master, puerto_master);
+        log_info(storage_logger, "Conexion al Master exitosa. IP: %s, Puerto: %s", ip_master, puerto_master);
     }
     else
     {
-        log_info(worker_logger, "Error de conexion al Master.");
+        log_info(storage_logger, "Error de conexion al Master.");
     }
 
-    int bytes = send(conexion_master, &handshake, sizeof(int), 0);
-
-    // // creo el paquete
-    // t_paquete *paquete = crear_paquete();
-
-    // // agrego al paquete
-    // agregar_a_paquete(paquete, &ip_master, sizeof(&ip_master));
-    // agregar_a_paquete(paquete, &puerto_master, sizeof(&puerto_master));
-
-    // int envio_paquete = send(conexion_master, &paquete, sizeof(paquete), 1);
-
-    // if (envio_paquete == -1)
-    // {
-    //     log_info(logger, "fallo el envio");
-    // }
-    // else
-    // {
-    //     log_info(logger, "se envio");
-    // }
-
-    // int conexion_storage;
-
-    // conexion_storage = crear_conexion(ip_storage, puerto_master);
+    int handshake_master = send(conexion_master, &handshake, sizeof(int), 0);
 
     liberar_conexion(conexion_master);
-    // liberar_conexion(conexion_storage);
+    liberar_conexion(conexion_storage);
 
-    log_destroy(worker_logger);
-    config_destroy(worker_config);
+    log_destroy(storage_logger);
+    config_destroy(storage_config);
     return 0;
 }
