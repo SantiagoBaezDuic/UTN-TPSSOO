@@ -14,6 +14,8 @@ int retardo_operacion;
 int retardo_acceso_bloque;
 char *log_level;
 
+int TAMANIO_BLOQUE;
+
 int storage_server;
 
 void iniciar_config_storage()
@@ -45,6 +47,7 @@ void leer_config()
     retardo_operacion = config_get_int_value(storage_config, "RETARDO_OPERACION");
     retardo_acceso_bloque = config_get_int_value(storage_config, "RETARDO_ACCESO_BLOQUE");
     log_level = config_get_string_value(storage_config, "LOG_LEVEL");
+    TAMANIO_BLOQUE = config_get_int_value(storage_config, "TAMANIO_BLOQUE");
 };
 
 void logear_config()
@@ -55,6 +58,7 @@ void logear_config()
     log_info(storage_logger, "RETARDO_OPERACION: %d", retardo_operacion);
     log_info(storage_logger, "RETARDO_ACCESO_BLOQUE: %d", retardo_acceso_bloque);
     log_info(storage_logger, "LOG_LEVEL: %s", log_level);
+    log_info(storage_logger, "TAMANIO_BLOQUE: %d", TAMANIO_BLOQUE);
 };
 
 int main(int argc, char *argv[])
@@ -67,18 +71,49 @@ int main(int argc, char *argv[])
     storage_server = iniciar_servidor(puerto_escucha);
 
     while (1)
-    {
-        pthread_t thread;
-        t_attend_client_data *thread_data = malloc(sizeof(t_attend_client_data));
-        thread_data->socket_cliente = accept(storage_server, NULL, NULL);
-        thread_data->logger = storage_logger;
+	{
+		pthread_t thread;
 
-        // pthread_create(&thread,
-        //                NULL,
-        //                (void *)atender_cliente,
-        //                thread_data);
-        // pthread_detach(thread);
-    }
+		t_attend_client_data_storage *thread_data = malloc(sizeof(t_attend_client_data_storage));
+		thread_data->socket_cliente = accept(storage_server, NULL, NULL);
+
+		if (thread_data->socket_cliente == -1)
+		{
+			log_error(storage_logger, "Error al aceptar conexión");
+			free(thread_data);
+			continue;
+		}
+		thread_data->logger = storage_logger;
+        thread_data->block_size = TAMANIO_BLOQUE;
+
+		int cod_op;
+		int bytes_recibidos = recv(thread_data->socket_cliente, &cod_op, sizeof(int), 0);
+
+		if (bytes_recibidos <= 0)
+		{
+			log_error(storage_logger, "Error al recibir código de operación");
+			close(thread_data->socket_cliente);
+			free(thread_data);
+			continue;
+		}
+
+		log_info(storage_logger, "Llego una nueva conexion. Cod Op: %d", cod_op);
+		switch (cod_op)
+		{
+		case 2:
+			pthread_create(&thread,
+						   NULL,
+						   (void *)atender_worker_storage,
+						   thread_data);
+			pthread_detach(thread);
+			break;
+		default:
+			log_warning(storage_logger, "Código de operación desconocido: %d", cod_op);
+			close(thread_data->socket_cliente);
+			free(thread_data);
+			break;
+		}
+	}
 
     config_destroy(storage_config);
 

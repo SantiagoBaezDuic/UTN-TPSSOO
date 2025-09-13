@@ -322,6 +322,23 @@ void *atender_worker(void *arg)
 	return NULL;
 }
 
+void *atender_worker_storage(void *arg)
+{
+	t_attend_client_data_storage *data = (t_attend_client_data_storage *)arg;
+	int fd_cliente = data->socket_cliente;
+	t_log *logger = data->logger;
+	log_info(logger, "Atendiendo a un nuevo WORKER");
+	log_info(logger, "Tamaño de bloque: %d", data->block_size);
+	int bytes = send(fd_cliente, &(data->block_size), sizeof(int), 0);
+	if (bytes == -1)
+	{
+		log_error(logger, "Fallo el envio del tamaño de bloque");
+	}
+	close(fd_cliente);
+	free(data);
+	return NULL;
+}
+
 t_tarea* recibir_tarea(int socket_master) {
     t_tarea* tarea = malloc(sizeof(t_tarea));
 

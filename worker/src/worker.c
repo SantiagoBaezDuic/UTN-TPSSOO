@@ -71,6 +71,7 @@ void logear_config()
 int main(int argc, char *argv[])
 {
     int handshake = 1;
+    int cod_op_bloque = TAM_BLOQUE;
 
     iniciar_config_storage();
     leer_config();
@@ -90,7 +91,13 @@ int main(int argc, char *argv[])
         log_info(worker_logger, "Error de conexion al Storage.");
     }
 
-    int handshake_storage = send(conexion_storage, &handshake, sizeof(int), 0);
+    int handshake_storage = send(conexion_storage, &cod_op_bloque, sizeof(int), 0);
+
+    int block_size;
+
+    int recibir_tamanio_bloque = recv(conexion_storage, &block_size, sizeof(int), MSG_WAITALL);
+
+    log_info(worker_logger, "El tamaño de bloque recibido es: %d", block_size);
 
     int conexion_master;
 

@@ -19,7 +19,8 @@
 typedef enum
 {
 	MENSAJE,
-	PAQUETE
+	PAQUETE,
+	TAM_BLOQUE,
 } op_code;
 
 typedef struct
@@ -90,8 +91,16 @@ typedef struct
 	t_queue* cola_tareas;
 } t_attend_client_data;
 
+typedef struct
+{
+	int socket_cliente;
+	t_log *logger;
+	int block_size;
+} t_attend_client_data_storage;
+
 void *atender_query(void *arg);
 void *atender_worker(void *arg);
+void *atender_worker_storage(void *arg);
 
 // tareas
 void enviar_tarea(int socket_fd, t_tarea* tarea);
