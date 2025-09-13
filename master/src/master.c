@@ -1,0 +1,84 @@
+#include <utils/hello.h>
+#include <utils/utils.h>
+#include <pthread.h>
+#include <commons/collections/list.h>
+#include <commons/collections/queue.h>
+
+int main(int argc, char *argv[])
+{
+	t_log *logger = NULL;
+	t_config *config;
+	t_paquete *paquete;
+	// t_list *lista = NULL;
+	t_queue *cola_tareas = queue_create();
+	// exec = create_list();
+	// ready = create_list();
+	// exit = create_list();
+	int conexion;
+	int master;
+	char *algoritmo;
+
+	config = config_create("master.config");
+	char *log_level = config_get_string_value(config, "LOG_LEVEL");
+	logger = log_create("master.log", "log", 1, parse_level(log_level));
+	algoritmo = config_get_string_value(config, "ALGORITMO_PLANIFICACION");
+
+	master = iniciar_servidor(NULL);
+
+	while (1)
+	{
+		pthread_t thread;
+
+		t_attend_client_data *thread_data = malloc(sizeof(t_attend_client_data));
+		thread_data->socket_cliente = accept(master, NULL, NULL);
+
+		if (thread_data->socket_cliente == -1)
+		{
+			log_error(logger, "Error al aceptar conexión");
+			free(thread_data);
+			continue;
+		}
+		thread_data->logger = logger;
+		thread_data->cola_tareas = cola_tareas;
+
+		int cod_op;
+		int bytes_recibidos = recv(thread_data->socket_cliente, &cod_op, sizeof(int), 0);
+
+		if (bytes_recibidos <= 0)
+		{
+			log_error(logger, "Error al recibir código de operación");
+			close(thread_data->socket_cliente);
+			free(thread_data);
+			continue;
+		}
+
+		log_info(logger, "Llego una nueva conexion. Cod Op: %d", cod_op);
+		switch (cod_op)
+		{
+		case 0:
+			pthread_create(&thread,
+						   NULL,
+						   (void *)atender_query,
+						   thread_data);
+			pthread_detach(thread);
+			break;
+		case 1:
+			pthread_create(&thread,
+						   NULL,
+						   (void *)atender_worker,
+						   thread_data);
+			pthread_detach(thread);
+
+			break;
+		default:
+			log_warning(logger, "Código de operación desconocido: %d", cod_op);
+			close(thread_data->socket_cliente);
+			free(thread_data);
+			break;
+		}
+	}
+
+	config_destroy(config);
+
+	return 0;
+}
