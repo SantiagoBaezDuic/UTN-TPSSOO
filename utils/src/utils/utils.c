@@ -298,8 +298,8 @@ void *atender_query(void *arg)
 	log_info(logger, "Atendiendo a un nuevo QUERY");
 	t_tarea* solicitud = recibir_tarea(fd_cliente);
 	log_info(logger, "Recibi una tarea con file: %s", solicitud->file_path);
-	queue_push(data->cola_tareas, solicitud);
-	close(fd_cliente); 
+	list_add(data->lista_tareas, solicitud, 0); // Agrego la tarea al inicio de la lista
+	close(fd_cliente);
 	free(data);
 	return NULL;
 }
@@ -311,8 +311,8 @@ void *atender_worker(void *arg)
 	t_log *logger = data->logger;
 	t_tarea* tarea;
 	log_info(logger, "Atendiendo a un nuevo WORKER");
-	log_info(logger, "Tareas en cola: %d", queue_size(data->cola_tareas));
-	tarea = queue_pop(data->cola_tareas);
+	log_info(logger, "Tareas en cola: %d", list_size(data->lista_tareas));
+	tarea = algoritmo_planificacion(data->algoritmo, data->lista_tareas, solicitud);
 	log_info(logger, "PRIORIDAD DE LA TAREA A ENVIAR %d", tarea->prioridad);
 	enviar_tarea(fd_cliente, tarea);
 	log_info(logger, "Envie una tarea con file: %s", tarea->file_path);
@@ -370,4 +370,15 @@ void enviar_tarea(int socket_worker, t_tarea* tarea) {
     int len = strlen(tarea->file_path) + 1; // +1 para '\0'
     send(socket_worker, &len, sizeof(int), 0);
     send(socket_worker, tarea->file_path, len, 0);
+}
+
+// funcion de los algoritmos de planificacion 
+
+t_tarea* algoritmo_planificacion(char* algoritmo, t_list* lista_tareas) {
+	if(strcmp(algoritmo, "FIFO") == 0) {
+		return list_remove_and_destroy_element(lista_tareas, 0);
+	} else {
+		log_warning(logger, "Algoritmo de planificación desconocido. Usando FIFO por defecto.");
+		return list_remove_and_destroy_element(lista_tareas, 0);
+	}
 }
