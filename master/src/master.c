@@ -9,8 +9,8 @@ int main(int argc, char *argv[])
 	t_log *logger = NULL;
 	t_config *config;
 	t_paquete *paquete;
-	// t_list *lista = NULL;
-	//t_queue *cola_tareas = queue_create();
+	t_list* querys = NULL; 
+	t_list* workers = NULL; 
 	// exec = create_list();
 	t_list* ready = list_create(); 
 	// exit = create_list();
@@ -24,8 +24,6 @@ int main(int argc, char *argv[])
 	algoritmo = config_get_string_value(config, "ALGORITMO_PLANIFICACION");
 
 	master = iniciar_servidor(NULL); 
-
-	t_list* lista_tareas;
 
 
 	while (1)
@@ -43,8 +41,9 @@ int main(int argc, char *argv[])
 		}
 		thread_data->logger = logger;
 		thread_data->lista_tareas = ready;
-		thread_data->algoritmo = algoritmo;
-
+		thread_data->algoritmo = algoritmo; 
+		thread_data->lista_query = querys; 
+		thread_data->lista_worker = workers; 
 		int cod_op;
 		int bytes_recibidos = recv(thread_data->socket_cliente, &cod_op, sizeof(int), 0);
 
@@ -79,7 +78,10 @@ int main(int argc, char *argv[])
 			close(thread_data->socket_cliente);
 			free(thread_data);
 			break;
-		}
+		} 
+	planificador(thread_data->algoritmo); 
+
+
 	}
 
 	config_destroy(config);

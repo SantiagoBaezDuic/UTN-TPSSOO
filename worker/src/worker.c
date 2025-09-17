@@ -120,7 +120,10 @@ int main(int argc, char *argv[])
     log_info(worker_logger, "Recibi una tarea con prioridad: %d, file: %s",
              tarea->prioridad, tarea->file_path);
 
-    free(tarea);
+    free(tarea); 
+
+    sleep(20000); 
+
     liberar_conexion(conexion_master);
     liberar_conexion(conexion_storage);
 

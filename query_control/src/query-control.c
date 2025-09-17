@@ -73,9 +73,9 @@ int main(int argc, char* argv[]) {
 	
 
     // Queda a la espera de los mensajes del master 
-
-    recibir_mensaje(conexion); 
-
+    char* mensaje; 
+    resultado = recv(conexion, mensaje, sizeof(int), 0);
+    /*
     while(1) {
         int cod_op = recibir_operacion(conexion); 
         switch(cod_op)
@@ -91,6 +91,22 @@ int main(int argc, char* argv[]) {
                 break; 
         }
     }
+    */
+
+   switch(resultado) {
+        case -1: 
+            log_error(logger, "se ha desconectado el master"); 
+            log_destroy(logger); 
+            break; 
+        case 0: 
+            log_info(logger, "la tarea se ha finalizado con exito");
+            log_destroy(logger); 
+            break;  
+        default: 
+            log_info(logger, mensaje); 
+            log_destroy(logger); 
+            break; 
+   }
 
     config_destroy(config);
 

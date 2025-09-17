@@ -4,7 +4,8 @@
 #include <commons/config.h>
 #include <readline/readline.h>
 #include <commons/collections/queue.h>
-#include <stdint.h>
+#include <stdint.h> 
+#include <pthread.h> 
 
 enum
 {
@@ -22,7 +23,7 @@ void *serializar_paquete(t_paquete *paquete, int bytes)
 	memcpy(magic + desplazamiento, &(paquete->buffer->size), sizeof(int));
 	desplazamiento += sizeof(int);
 	memcpy(magic + desplazamiento, paquete->buffer->stream, paquete->buffer->size);
-	desplazamiento +=S paquete->buffer->size;
+	desplazamiento += paquete->buffer->size;
 
 	return magic;
 }
@@ -300,13 +301,15 @@ void *atender_query(void *arg)
 	t_tarea* solicitud = recibir_tarea(fd_cliente);
 	log_info(logger, "Recibi una tarea con file: %s", solicitud->file_path);
 	pthread_mutex_lock(&mutex_tareas);
-	list_add(data->lista_tareas, solicitud, 0); // Agrego la tarea al inicio de la lista
+	list_add_in_index(data->lista_tareas, solicitud, 0); // Agrego la tarea al inicio de la lista
+	pthread_cond_signal(&cond_tareas);
 	pthread_mutex_unlock(&mutex_tareas);
-	
-	close(fd_cliente);
 	free(data);
 	return NULL;
 }
+
+pthread_cond_t cond_tareas; 
+
 
 void *atender_worker(void *arg)
 {
@@ -315,27 +318,9 @@ void *atender_worker(void *arg)
 	t_log *logger = data->logger;
 
 	log_info(logger, "Atendiendo a un nuevo WORKER");
-	t_tarea* tarea = algoritmo_fifo;  //pido tarea fifo
-
-	log_info(logger, "Tareas en cola: %d", list_size(data->lista_tareas));
-
-	if(tarea == NULL) {
-		log_warning(logger, "No hay tareas disponibles para enviar al Worker");
-		close(fd_cliente);
-		free(data);
-		return NULL;
-	}
-
-	//tarea = algoritmo_planificacion(data->algoritmo, data->lista_tareas, solicitud);
-	
-	log_info(logger, "PRIORIDAD DE LA TAREA A ENVIAR %d", tarea->prioridad);
-	enviar_tarea(fd_cliente, tarea);
-	log_info(logger, "Envie una tarea con file: %s", tarea->file_path);
-
-	free(tarea->file_path);
-	free(tarea);
-
-	close(fd_cliente);
+	// t_tarea* tarea = algoritmo_fifo();  //pido tarea fifo 
+	list_add(lista_workers, fd_cliente); 
+	log_info(logger, "workers en cola: %d", list_size(data->lista_worker));
 	free(data);
 	return NULL;
 }
@@ -392,15 +377,17 @@ void enviar_tarea(int socket_worker, t_tarea* tarea) {
 
 // funcion de los algoritmos de planificacion 
 
+/* 
+
 t_tarea* algoritmo_planificacion(char* algoritmo, t_list* lista_tareas) {
 	if(strcmp(algoritmo, "FIFO") == 0) {
-		return list_remove(lista_tareas, 0);
+		return algoritmo_fifo();
 	} else {
 		log_warning(logger, "Algoritmo de planificación desconocido. Usando FIFO por defecto.");
-		return list_remove(lista_tareas, 0);
+		return algoritmo_fifo();
 	}
 }
-
+*/
 
 // funcion de los algoritmos de planificacion para MULTIPLES
 
@@ -408,8 +395,7 @@ t_tarea* algoritmo_planificacion(char* algoritmo, t_list* lista_tareas) {
 
 // utilizo hilos para manejar varios sockets al mismo tiempo
 
-t_list* lista_tareas;  // tareas pendientes
-t_list* lista_workers;
+
 pthread_mutex_t mutex_tareas;  // proteger lista con mutex al utilizar varios hilos
 pthread_mutex_t mutex_workers;
 
@@ -428,13 +414,14 @@ t_tarea* algoritmo_fifo() {
 
 // A traves de este hilo, saco tareas de la cola y asigno a los Workers (reparto tareas)
 
-void* planificador(void* arg { 
-	while(1) {
+void* planificador(char* algoritmo) { 
+	if(algoritmo == "FIFO") {
+		while(1) {
 		t_tarea* tarea = algoritmo_fifo(); //Toma la primera tarea de la cola
-		if(tarea == NULL) {
-			usleep(200000);
-			continue;
-		}
+		pthread_mutex_lock (&mutex_tareas);
+		while(list_size(lista_tareas) == 0) {
+   			pthread_cond_wait(&cond_tareas, &mutex_tareas);
+		} 
 	// Si no hay tarea (cola vacia) --> espera 200 ms antes de volver a intentar (podemos cambiar el valor de espera)
 
 
@@ -443,9 +430,8 @@ void* planificador(void* arg {
 		pthread_mutex_unlock(&mutex_workers);
 
 		pthread_mutex_lock(&mutex_tareas);
-		list_add_in_index(lista_tareas, 0, tarea);  //reencola la tarea al inicio
+		list_add_in_index(lista_tareas, tarea, 0);  //reencola la tarea al inicio 
 		pthread_mutex_unlock(&mutex_tareas);
-
 		sleep(1); //espera antes de volver a intentar 
 		continue;
 	}
@@ -456,7 +442,7 @@ void* planificador(void* arg {
 
 
 	enviar_tarea(socket_worker, tarea);
-	log_info(logger, "Tarea %s enviada al Worker %d", tarea->file_path, socket_worker)
+	log_info(logger, "Tarea %s enviada al Worker %d", tarea->file_path, socket_worker);
 
 
 	//Vuelve a estar disponible el worker
@@ -467,10 +453,12 @@ void* planificador(void* arg {
 	free(tarea->file_path);
 	free(tarea);
 
+	} 
+	
 }
 return NULL;
 
-)
+}
 
 
 //QUERY --> (cola de tareas FIFO) --> PLANIFICADOR --> (lista de Workers) --> WORKERSSS
