@@ -25,6 +25,8 @@ int main(int argc, char *argv[])
 
 	master = iniciar_servidor(NULL); 
 
+	t_list* lista_tareas;
+
 
 	while (1)
 	{
@@ -84,3 +86,6 @@ int main(int argc, char *argv[])
 
 	return 0;
 }
+
+
+// envio de tareas a traves de FIFO

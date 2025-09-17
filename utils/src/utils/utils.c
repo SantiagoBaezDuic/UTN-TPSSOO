@@ -4,6 +4,7 @@
 #include <commons/config.h>
 #include <readline/readline.h>
 #include <commons/collections/queue.h>
+#include <stdint.h>
 
 enum
 {
@@ -21,7 +22,7 @@ void *serializar_paquete(t_paquete *paquete, int bytes)
 	memcpy(magic + desplazamiento, &(paquete->buffer->size), sizeof(int));
 	desplazamiento += sizeof(int);
 	memcpy(magic + desplazamiento, paquete->buffer->stream, paquete->buffer->size);
-	desplazamiento += paquete->buffer->size;
+	desplazamiento +=S paquete->buffer->size;
 
 	return magic;
 }
@@ -298,7 +299,10 @@ void *atender_query(void *arg)
 	log_info(logger, "Atendiendo a un nuevo QUERY");
 	t_tarea* solicitud = recibir_tarea(fd_cliente);
 	log_info(logger, "Recibi una tarea con file: %s", solicitud->file_path);
+	pthread_mutex_lock(&mutex_tareas);
 	list_add(data->lista_tareas, solicitud, 0); // Agrego la tarea al inicio de la lista
+	pthread_mutex_unlock(&mutex_tareas);
+	
 	close(fd_cliente);
 	free(data);
 	return NULL;
@@ -309,14 +313,28 @@ void *atender_worker(void *arg)
 	t_attend_client_data *data = (t_attend_client_data *)arg;
 	int fd_cliente = data->socket_cliente;
 	t_log *logger = data->logger;
-	t_tarea* tarea;
+
 	log_info(logger, "Atendiendo a un nuevo WORKER");
+	t_tarea* tarea = algoritmo_fifo;  //pido tarea fifo
+
 	log_info(logger, "Tareas en cola: %d", list_size(data->lista_tareas));
-	tarea = algoritmo_planificacion(data->algoritmo, data->lista_tareas, solicitud);
+
+	if(tarea == NULL) {
+		log_warning(logger, "No hay tareas disponibles para enviar al Worker");
+		close(fd_cliente);
+		free(data);
+		return NULL;
+	}
+
+	//tarea = algoritmo_planificacion(data->algoritmo, data->lista_tareas, solicitud);
+	
 	log_info(logger, "PRIORIDAD DE LA TAREA A ENVIAR %d", tarea->prioridad);
 	enviar_tarea(fd_cliente, tarea);
 	log_info(logger, "Envie una tarea con file: %s", tarea->file_path);
+
+	free(tarea->file_path);
 	free(tarea);
+
 	close(fd_cliente);
 	free(data);
 	return NULL;
@@ -376,9 +394,83 @@ void enviar_tarea(int socket_worker, t_tarea* tarea) {
 
 t_tarea* algoritmo_planificacion(char* algoritmo, t_list* lista_tareas) {
 	if(strcmp(algoritmo, "FIFO") == 0) {
-		return list_remove_and_destroy_element(lista_tareas, 0);
+		return list_remove(lista_tareas, 0);
 	} else {
 		log_warning(logger, "Algoritmo de planificación desconocido. Usando FIFO por defecto.");
-		return list_remove_and_destroy_element(lista_tareas, 0);
+		return list_remove(lista_tareas, 0);
 	}
 }
+
+
+// funcion de los algoritmos de planificacion para MULTIPLES
+
+// socket para CADA Worker y para CADA Query Control
+
+// utilizo hilos para manejar varios sockets al mismo tiempo
+
+t_list* lista_tareas;  // tareas pendientes
+t_list* lista_workers;
+pthread_mutex_t mutex_tareas;  // proteger lista con mutex al utilizar varios hilos
+pthread_mutex_t mutex_workers;
+
+t_tarea* algoritmo_fifo() {
+	pthread_mutex_lock(&mutex_tareas);
+	if(list_size(lista_tareas) == 0) {
+		pthread_mutex_unlock(&mutex_tareas);
+		return NULL;
+	}
+
+	t_tarea* tarea = list_remove(lista_tareas, 0); 
+	pthread_mutex_unlock(&mutex_tareas);
+	return tarea;
+}
+
+
+// A traves de este hilo, saco tareas de la cola y asigno a los Workers (reparto tareas)
+
+void* planificador(void* arg { 
+	while(1) {
+		t_tarea* tarea = algoritmo_fifo(); //Toma la primera tarea de la cola
+		if(tarea == NULL) {
+			usleep(200000);
+			continue;
+		}
+	// Si no hay tarea (cola vacia) --> espera 200 ms antes de volver a intentar (podemos cambiar el valor de espera)
+
+
+	pthread_mutex_lock(&mutex_workers);
+	if(list_size(lista_workers) == 0) {
+		pthread_mutex_unlock(&mutex_workers);
+
+		pthread_mutex_lock(&mutex_tareas);
+		list_add_in_index(lista_tareas, 0, tarea);  //reencola la tarea al inicio
+		pthread_mutex_unlock(&mutex_tareas);
+
+		sleep(1); //espera antes de volver a intentar 
+		continue;
+	}
+
+
+	int socket_worker = (int)(intptr_t)list_remove(lista_workers, 0);
+	pthread_mutex_unlock(&mutex_workers);
+
+
+	enviar_tarea(socket_worker, tarea);
+	log_info(logger, "Tarea %s enviada al Worker %d", tarea->file_path, socket_worker)
+
+
+	//Vuelve a estar disponible el worker
+	pthread_mutex_lock(&mutex_workers);
+	list_add(lista_workers, (void*)(intptr_t)socket_worker);
+	pthread_mutex_unlock(&mutex_workers);
+
+	free(tarea->file_path);
+	free(tarea);
+
+}
+return NULL;
+
+)
+
+
+//QUERY --> (cola de tareas FIFO) --> PLANIFICADOR --> (lista de Workers) --> WORKERSSS
