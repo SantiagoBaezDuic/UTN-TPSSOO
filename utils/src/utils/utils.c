@@ -7,11 +7,11 @@
 #include <stdint.h> 
 #include <pthread.h> 
 
-enum
+enum 
 {
 	QUERY_CONTROL = 0,
 	WORKER = 1
-};
+} HANDSHAKE;
 
 void *serializar_paquete(t_paquete *paquete, int bytes)
 {
@@ -308,7 +308,7 @@ void *atender_query(void *arg)
 	return NULL;
 }
 
-pthread_cond_t cond_tareas; 
+pthread_cond_t* cond_tareas; 
 
 
 void *atender_worker(void *arg)
@@ -316,10 +316,9 @@ void *atender_worker(void *arg)
 	t_attend_client_data *data = (t_attend_client_data *)arg;
 	int fd_cliente = data->socket_cliente;
 	t_log *logger = data->logger;
-
 	log_info(logger, "Atendiendo a un nuevo WORKER");
 	// t_tarea* tarea = algoritmo_fifo();  //pido tarea fifo 
-	list_add(lista_workers, fd_cliente); 
+	list_add(data->lista_worker, fd_cliente); 
 	log_info(logger, "workers en cola: %d", list_size(data->lista_worker));
 	free(data);
 	return NULL;
@@ -399,14 +398,15 @@ t_tarea* algoritmo_planificacion(char* algoritmo, t_list* lista_tareas) {
 pthread_mutex_t mutex_tareas;  // proteger lista con mutex al utilizar varios hilos
 pthread_mutex_t mutex_workers;
 
-t_tarea* algoritmo_fifo() {
+t_tarea* algoritmo_fifo(void* arg) {
+	t_attend_client_data *data = (t_attend_client_data *)arg;
 	pthread_mutex_lock(&mutex_tareas);
-	if(list_size(lista_tareas) == 0) {
+	if(list_size(data->lista_tareas) == 0) {
 		pthread_mutex_unlock(&mutex_tareas);
 		return NULL;
 	}
 
-	t_tarea* tarea = list_remove(lista_tareas, 0); 
+	t_tarea* tarea = list_remove(data->lista_tareas, 0);
 	pthread_mutex_unlock(&mutex_tareas);
 	return tarea;
 }
@@ -414,49 +414,49 @@ t_tarea* algoritmo_fifo() {
 
 // A traves de este hilo, saco tareas de la cola y asigno a los Workers (reparto tareas)
 
-void* planificador(char* algoritmo) { 
-	if(algoritmo == "FIFO") {
+void* planificador(void* arg) { 
+	t_attend_client_data *data = (t_attend_client_data *)arg;
+	if(data->algoritmo == "FIFO") {
 		while(1) {
-		t_tarea* tarea = algoritmo_fifo(); //Toma la primera tarea de la cola
+		t_tarea* tarea = algoritmo_fifo((void *)data); //Toma la primera tarea de la cola
 		pthread_mutex_lock (&mutex_tareas);
-		while(list_size(lista_tareas) == 0) {
+		while(list_size(data->lista_tareas) == 0) {
    			pthread_cond_wait(&cond_tareas, &mutex_tareas);
-		} 
+		}
+	}
 	// Si no hay tarea (cola vacia) --> espera 200 ms antes de volver a intentar (podemos cambiar el valor de espera)
 
 
 	pthread_mutex_lock(&mutex_workers);
-	if(list_size(lista_workers) == 0) {
+	if(list_size(data->lista_worker) == 0) {
 		pthread_mutex_unlock(&mutex_workers);
-
+		t_tarea* tarea = algoritmo_fifo((void *)data); 
 		pthread_mutex_lock(&mutex_tareas);
-		list_add_in_index(lista_tareas, tarea, 0);  //reencola la tarea al inicio 
+		list_add_in_index(data->lista_tareas, tarea, 0);  //reencola la tarea al inicio
 		pthread_mutex_unlock(&mutex_tareas);
 		sleep(1); //espera antes de volver a intentar 
-		continue;
 	}
 
 
-	int socket_worker = (int)(intptr_t)list_remove(lista_workers, 0);
+	int socket_worker = (int)(intptr_t)list_remove(data->lista_worker, 0);
 	pthread_mutex_unlock(&mutex_workers);
 
-
+	t_tarea* tarea = algoritmo_fifo((void *)data); 
 	enviar_tarea(socket_worker, tarea);
 	log_info(logger, "Tarea %s enviada al Worker %d", tarea->file_path, socket_worker);
 
 
 	//Vuelve a estar disponible el worker
 	pthread_mutex_lock(&mutex_workers);
-	list_add(lista_workers, (void*)(intptr_t)socket_worker);
+	list_add(data->lista_worker, (void*)(intptr_t)socket_worker);
 	pthread_mutex_unlock(&mutex_workers);
 
 	free(tarea->file_path);
 	free(tarea);
 
-	} 
-	
-}
-return NULL;
+	}
+
+	return NULL;
 
 }
 

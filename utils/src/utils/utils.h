@@ -89,6 +89,8 @@ typedef struct
 	int socket_cliente;
 	t_log *logger;
 	t_list* lista_tareas; 
+	t_list* lista_worker;
+	t_list* lista_query;
 	char* algoritmo; 
 } t_attend_client_data;
 
@@ -110,4 +112,4 @@ t_tarea* recibir_tarea(int socket_fd);
 pthread_mutex_t mutex_tareas;  
 pthread_mutex_t mutex_workers; 
 
-void* planificador(void* arg)
+void* planificador(void* arg); 

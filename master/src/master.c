@@ -79,9 +79,8 @@ int main(int argc, char *argv[])
 			free(thread_data);
 			break;
 		} 
-	planificador(thread_data->algoritmo); 
 
-
+		planificador((void *)thread_data); // lanza el planificador en cada iteracion del while
 	}
 
 	config_destroy(config);
