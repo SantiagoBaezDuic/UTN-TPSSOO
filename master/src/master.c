@@ -22,6 +22,8 @@ int main(int argc, char *argv[])
 	char *log_level = config_get_string_value(config, "LOG_LEVEL");
 	logger = log_create("master.log", "log", 1, parse_level(log_level));
 	algoritmo = config_get_string_value(config, "ALGORITMO_PLANIFICACION");
+	querys = list_create();
+	workers = list_create();
 
 	master = iniciar_servidor(NULL); 
 

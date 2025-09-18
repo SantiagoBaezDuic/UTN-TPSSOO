@@ -109,7 +109,6 @@ void *atender_worker_storage(void *arg);
 void enviar_tarea(int socket_fd, t_tarea* tarea);
 t_tarea* recibir_tarea(int socket_fd); 
 
-pthread_mutex_t mutex_tareas;  
-pthread_mutex_t mutex_workers; 
+
 
 void* planificador(void* arg); 

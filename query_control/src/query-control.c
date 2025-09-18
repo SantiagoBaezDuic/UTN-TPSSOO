@@ -74,7 +74,7 @@ int main(int argc, char* argv[]) {
 
     // Queda a la espera de los mensajes del master 
     char* mensaje; 
-    resultado = recv(conexion, mensaje, sizeof(int), 0);
+    int resultado = recv(conexion, mensaje, sizeof(int), 0);
     /*
     while(1) {
         int cod_op = recibir_operacion(conexion); 

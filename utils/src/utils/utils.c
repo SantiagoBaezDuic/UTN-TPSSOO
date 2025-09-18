@@ -292,6 +292,10 @@ t_log_level parse_level(char *level_str)
 
 // funciones de atender cliente
 
+pthread_cond_t cond_tareas = PTHREAD_COND_INITIALIZER;
+pthread_mutex_t mutex_tareas;  
+pthread_mutex_t mutex_workers; 
+
 void *atender_query(void *arg)
 {
 	t_attend_client_data *data = (t_attend_client_data *)arg;
@@ -308,7 +312,7 @@ void *atender_query(void *arg)
 	return NULL;
 }
 
-pthread_cond_t* cond_tareas; 
+
 
 
 void *atender_worker(void *arg)
@@ -318,8 +322,10 @@ void *atender_worker(void *arg)
 	t_log *logger = data->logger;
 	log_info(logger, "Atendiendo a un nuevo WORKER");
 	// t_tarea* tarea = algoritmo_fifo();  //pido tarea fifo 
-	list_add(data->lista_worker, fd_cliente); 
+	pthread_mutex_lock(&mutex_workers);
+	list_add(data->lista_worker, (void*)(intptr_t)fd_cliente); 
 	log_info(logger, "workers en cola: %d", list_size(data->lista_worker));
+	pthread_mutex_unlock(&mutex_workers);
 	free(data);
 	return NULL;
 }
@@ -395,8 +401,7 @@ t_tarea* algoritmo_planificacion(char* algoritmo, t_list* lista_tareas) {
 // utilizo hilos para manejar varios sockets al mismo tiempo
 
 
-pthread_mutex_t mutex_tareas;  // proteger lista con mutex al utilizar varios hilos
-pthread_mutex_t mutex_workers;
+
 
 t_tarea* algoritmo_fifo(void* arg) {
 	t_attend_client_data *data = (t_attend_client_data *)arg;
@@ -410,6 +415,7 @@ t_tarea* algoritmo_fifo(void* arg) {
 	pthread_mutex_unlock(&mutex_tareas);
 	return tarea;
 }
+
 
 
 // A traves de este hilo, saco tareas de la cola y asigno a los Workers (reparto tareas)
