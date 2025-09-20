@@ -327,6 +327,35 @@ void *atender_worker(void *arg)
 	list_add(data->lista_worker, (void*)(intptr_t)fd_cliente); 
 	log_info(logger, "workers en cola: %d", list_size(data->lista_worker));
 	pthread_mutex_unlock(&mutex_workers);
+	
+	cher buffer[64];
+	while(1) {
+		int bytes = read(fd_cliente, buffer, sizeof(buffer));
+
+		if(bytes == 0) {  //bytes = 0 --> cliente cerro conexion
+			pthread_mutex_lock(&mutex_workers);
+			list_remove_element(data->lista_worker, (void*)(intptr_t)fd_cliente);
+			pthread_mutex_unlock(&mutex_workers);
+
+			log_info(logger, "Worker desconectado, eliminado de la lista");
+			close(fd_cliente); //cierra el socket
+		} 
+		else
+		if(bytes < 0) {  //bytes < 0 --> hubo un error
+			if(errno == EAGAIN  ||  errno == EWOULDBLOCK)  //Si el error es EAGAIN o EWOULDBLOCK, el socket esta en modo no bloqueante --> no hay datos
+			continue;
+		}
+		else {
+			pthread_mutex_lock(&mutex_workers);
+			list_remove_element(data->lista_worker, (void*)(intptr_t)fd_cliente);
+			pthread_mutex_unlock(&mutex_workers);
+
+			log_error(logger, "Error al leer al worker");
+			close(fd_cliente);
+
+			break;
+		}
+	}
 	free(data);
 	return NULL;
 }
@@ -445,6 +474,16 @@ void* planificador(void* arg) {
 
 
 	int socket_worker = (int)(intptr_t)list_remove(data->lista_worker, 0);
+
+	
+	
+	if(enviar_tarea(socket_worker, tarea) < 0) {
+		log_error(logger, "Worker %d desconectado, se elimina de la lista", socket_worker);
+		close(socket_worker);
+		free(tarea->file_path);
+		free(tarea);
+		return NULL; 
+	}
 	pthread_mutex_unlock(&mutex_workers);
 
 	t_tarea* tarea = algoritmo_fifo((void *)data); 
