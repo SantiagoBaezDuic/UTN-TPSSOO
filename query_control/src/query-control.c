@@ -10,8 +10,6 @@ int main(int argc, char* argv[]) {
     char* ip_master; 
     char* puerto_master; 
     int conexion; 
-    t_paquete* paquete_archivo; 
-    t_paquete* paquete_prioridad; 
     char* prioridad = argv[3]; 
     char* archivo_config = argv[1]; 
     char* archivo_query = argv[2]; 

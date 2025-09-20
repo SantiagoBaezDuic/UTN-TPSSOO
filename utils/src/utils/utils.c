@@ -305,7 +305,8 @@ void *atender_query(void *arg)
 	t_tarea* solicitud = recibir_tarea(fd_cliente);
 	log_info(logger, "Recibi una tarea con file: %s", solicitud->file_path);
 	pthread_mutex_lock(&mutex_tareas);
-	list_add_in_index(data->lista_tareas, solicitud, 0); // Agrego la tarea al inicio de la lista
+	list_add_in_index(data->lista_tareas, 0, solicitud); // Agrego la tarea al inicio de la lista
+	list_add_in_index(data->lista_query, 0, (void*)(intptr_t)fd_cliente); // Agrego el socket del query al inicio de la lista
 	pthread_cond_signal(&cond_tareas);
 	pthread_mutex_unlock(&mutex_tareas);
 	free(data);
@@ -430,7 +431,6 @@ void* planificador(void* arg) {
    			pthread_cond_wait(&cond_tareas, &mutex_tareas);
 		}
 	}
-	// Si no hay tarea (cola vacia) --> espera 200 ms antes de volver a intentar (podemos cambiar el valor de espera)
 
 
 	pthread_mutex_lock(&mutex_workers);
@@ -438,7 +438,7 @@ void* planificador(void* arg) {
 		pthread_mutex_unlock(&mutex_workers);
 		t_tarea* tarea = algoritmo_fifo((void *)data); 
 		pthread_mutex_lock(&mutex_tareas);
-		list_add_in_index(data->lista_tareas, tarea, 0);  //reencola la tarea al inicio
+		list_add_in_index(data->lista_tareas, 0, tarea);  //reencola la tarea al inicio
 		pthread_mutex_unlock(&mutex_tareas);
 		sleep(1); //espera antes de volver a intentar 
 	}
