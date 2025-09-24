@@ -475,7 +475,7 @@ void* planificador(void* arg) {
 	t_attend_client_data *data = (t_attend_client_data *)arg;
 	if(strcmp(data->algoritmo, "FIFO") == 0) {
 		while(1) {
-		pthread_mutex_lock (&mutex_tareas);
+		pthread_mutex_lock(&mutex_tareas);
 		while(list_size(data->lista_tareas) == 0) {
    			pthread_cond_wait(&cond_tareas, &mutex_tareas);
 		}
@@ -498,7 +498,7 @@ void* planificador(void* arg) {
 
 	
 	
-	if(enviar_tarea(socket_worker, tarea) < 0) {
+	if(enviar_tarea(socket_worker, tarea) != 0) {
 		log_error(logger, "Worker %d desconectado, se elimina de la lista", socket_worker);
 		close(socket_worker);
 		free(tarea->file_path);
