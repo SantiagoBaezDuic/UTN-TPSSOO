@@ -106,7 +106,7 @@ void *atender_worker(void *arg);
 void *atender_worker_storage(void *arg);
 
 // tareas
-void enviar_tarea(int socket_fd, t_tarea* tarea);
+int enviar_tarea(int socket_fd, t_tarea* tarea);
 t_tarea* recibir_tarea(int socket_fd); 
 
 

@@ -6,6 +6,8 @@
 #include <commons/collections/queue.h>
 #include <stdint.h> 
 #include <pthread.h> 
+#include <errno.h>
+#include <sys/socket.h>
 
 enum 
 {
@@ -328,7 +330,7 @@ void *atender_worker(void *arg)
 	log_info(logger, "workers en cola: %d", list_size(data->lista_worker));
 	pthread_mutex_unlock(&mutex_workers);
 	
-	cher buffer[64];
+	char buffer[64];
 	while(1) {
 		int bytes = read(fd_cliente, buffer, sizeof(buffer));
 
@@ -397,17 +399,36 @@ t_tarea* recibir_tarea(int socket_master) {
     return tarea;
 }
 
-void enviar_tarea(int socket_worker, t_tarea* tarea) {
-    // Mandamos prioridad
-    send(socket_worker, &(tarea->prioridad), sizeof(int), 0);
+int enviar_tarea(int socket_worker, t_tarea* tarea) {
+    int ret;
+	
+	// Mandamos prioridad
+   ret = send(socket_worker, &(tarea->prioridad), sizeof(int), 0);
 
+	if(ret <= 0) {
+		return -1;
+	}
+	
     // Mandamos fd_socket
-    send(socket_worker, &(tarea->fd_socket), sizeof(int), 0);
+    ret = send(socket_worker, &(tarea->fd_socket), sizeof(int), 0);
+	if(ret <= 0) {
+		return -1;
+	}
 
     // Mandamos string: primero la longitud, luego el contenido
     int len = strlen(tarea->file_path) + 1; // +1 para '\0'
-    send(socket_worker, &len, sizeof(int), 0);
-    send(socket_worker, tarea->file_path, len, 0);
+
+    ret = send(socket_worker, &len, sizeof(int), 0);
+	if(ret <= 0) {
+		return -1;
+	}
+
+    ret = send(socket_worker, tarea->file_path, len, 0);
+	if(ret <= 0) {
+		return -1;
+	}
+
+	return 0;  // todo OK
 }
 
 // funcion de los algoritmos de planificacion 
@@ -452,9 +473,8 @@ t_tarea* algoritmo_fifo(void* arg) {
 
 void* planificador(void* arg) { 
 	t_attend_client_data *data = (t_attend_client_data *)arg;
-	if(data->algoritmo == "FIFO") {
+	if(strcmp(data->algoritmo, "FIFO") == 0) {
 		while(1) {
-		t_tarea* tarea = algoritmo_fifo((void *)data); //Toma la primera tarea de la cola
 		pthread_mutex_lock (&mutex_tareas);
 		while(list_size(data->lista_tareas) == 0) {
    			pthread_cond_wait(&cond_tareas, &mutex_tareas);
@@ -472,6 +492,7 @@ void* planificador(void* arg) {
 		sleep(1); //espera antes de volver a intentar 
 	}
 
+	t_tarea* tarea = algoritmo_fifo((void *)data); 
 
 	int socket_worker = (int)(intptr_t)list_remove(data->lista_worker, 0);
 
@@ -486,7 +507,6 @@ void* planificador(void* arg) {
 	}
 	pthread_mutex_unlock(&mutex_workers);
 
-	t_tarea* tarea = algoritmo_fifo((void *)data); 
 	enviar_tarea(socket_worker, tarea);
 	log_info(logger, "Tarea %s enviada al Worker %d", tarea->file_path, socket_worker);
 
