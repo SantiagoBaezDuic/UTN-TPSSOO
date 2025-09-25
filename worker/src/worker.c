@@ -1,4 +1,5 @@
 #include "worker.h"
+#include <commons/string.h>
 
 // Definición de variables globales
 char *ip_master;
@@ -12,6 +13,8 @@ int storage_delay;
 char *replacement_algorithm;
 char *scripts_path;
 char *log_level;
+
+void *memoria_interna = NULL;
 
 t_config *worker_config = NULL;
 
@@ -97,6 +100,8 @@ int main(int argc, char *argv[])
 
     int recibir_tamanio_bloque = recv(conexion_storage, &block_size, sizeof(int), MSG_WAITALL);
 
+    memoria_interna = malloc(TAM_MEMORIA);
+
     log_info(worker_logger, "El tamaño de bloque recibido es: %d", block_size);
 
     int conexion_master;
@@ -112,7 +117,7 @@ int main(int argc, char *argv[])
         log_info(worker_logger, "Error de conexion al Master.");
     }
 
-    t_tarea* tarea = malloc(sizeof(t_tarea));
+    t_tarea *tarea = malloc(sizeof(t_tarea));
 
     int handshake_master = send(conexion_master, &handshake, sizeof(int), 0);
 
@@ -120,11 +125,151 @@ int main(int argc, char *argv[])
     log_info(worker_logger, "Recibi una tarea con prioridad: %d, file: %s",
              tarea->prioridad, tarea->file_path);
 
+    char ruta[512];
+    snprintf(ruta, sizeof(ruta), "%s/%s", scripts_path, tarea->file_path);
+
+    FILE *file = fopen(ruta, "r");
+
+    if (file == NULL)
+    {
+        log_error(worker_logger, "No se pudo abrir el archivo: %s", tarea->file_path);
+        free(tarea);
+        liberar_conexion(conexion_master);
+        liberar_conexion(conexion_storage);
+        log_destroy(worker_logger);
+        config_destroy(worker_config);
+        return -1;
+    }
+
+    char linea[512];
+
+    while (fgets(linea, sizeof(linea), file) != NULL)
+    {
+        linea[strcspn(linea, "\r\n")] = '\0';
+        char **tokens = string_split(linea, " ");
+        int cmd = command_from_string(tokens[0]);
+        if (tokens)
+        {
+            switch (cmd)
+            {
+            case CREATE:
+                handle_create(tokens, conexion_storage, worker_logger);
+                break;
+            case TRUNCATE:
+                handle_truncate(tokens, conexion_storage, worker_logger);
+                break;
+            case WRITE:
+                handle_write(tokens, conexion_storage, worker_logger);
+                break;
+            case READ:
+                handle_read(tokens, conexion_storage, worker_logger);
+                break;
+            case TAG:
+                handle_tag(tokens, conexion_storage, worker_logger);
+                break;
+            case COMMIT:
+                handle_commit(tokens, conexion_storage, worker_logger);
+                break;
+            case FLUSH:
+                handle_flush(tokens, conexion_storage, worker_logger);
+                break;
+            case DELETE:
+                handle_delete(tokens, conexion_storage, worker_logger);
+                break;
+            case END:
+                handle_end(tokens, conexion_storage, worker_logger);
+                break;
+            default:
+                log_error(worker_logger, "Comando no reconocido: %s", tokens[0]);
+                break;
+            }
+
+            string_array_destroy(tokens);
+        }
+    }
+
+    if (ferror(file))
+    {
+        log_error(worker_logger, "Error leyendo el archivo: %s", ruta);
+    }
+
+    fclose(file);
+
     free(tarea);
+    free(memoria_interna);
     liberar_conexion(conexion_master);
     liberar_conexion(conexion_storage);
 
     log_destroy(worker_logger);
     config_destroy(worker_config);
     return 0;
+}
+
+int handle_create(char **tokens, int conexion_storage, t_log *worker_logger)
+{
+    // Implementación de la función handle_create
+    log_info(worker_logger, "Ejecutando CREATE");
+    return 0; // Retornar un valor adecuado
+};
+int handle_truncate(char **tokens, int conexion_storage, t_log *worker_logger)
+{
+    // Implementación de la función handle_truncate
+    log_info(worker_logger, "Ejecutando TRUNCATE");
+    return 0; // Retornar un valor adecuado
+};
+int handle_write(char **tokens, int conexion_storage, t_log *worker_logger)
+{
+    // Implementación de la función handle_write
+    log_info(worker_logger, "Ejecutando WRITE");
+    return 0; // Retornar un valor adecuado
+};
+int handle_read(char **tokens, int conexion_storage, t_log *worker_logger)
+{
+    // Implementación de la función handle_read
+    log_info(worker_logger, "Ejecutando READ");
+    return 0; // Retornar un valor adecuado
+};
+int handle_tag(char **tokens, int conexion_storage, t_log *worker_logger)
+{
+    // Implementación de la función handle_tag
+    log_info(worker_logger, "Ejecutando TAG");
+    return 0; // Retornar un valor adecuado
+};
+int handle_commit(char **tokens, int conexion_storage, t_log *worker_logger)
+{
+    // Implementación de la función handle_commit
+    log_info(worker_logger, "Ejecutando COMMIT");
+    return 0; // Retornar un valor adecuado
+};
+int handle_flush(char **tokens, int conexion_storage, t_log *worker_logger)
+{
+    // Implementación de la función handle_flush
+    log_info(worker_logger, "Ejecutando FLUSH");
+    return 0; // Retornar un valor adecuado
+};
+int handle_delete(char **tokens, int conexion_storage, t_log *worker_logger)
+{
+    // Implementación de la función handle_delete
+    log_info(worker_logger, "Ejecutando DELETE");
+    return 0; // Retornar un valor adecuado
+};
+int handle_end(char **tokens, int conexion_storage, t_log *worker_logger)
+{
+    // Implementación de la función handle_end
+    log_info(worker_logger, "Ejecutando END");
+    return 0; // Retornar un valor adecuado
+};
+
+static int command_from_string(const char *s) {
+    if (!s) return -1;
+    if (strcmp(s, "CREATE") == 0)   return CREATE;
+    if (strcmp(s, "TRUNCATE") == 0) return TRUNCATE;
+    if (strcmp(s, "WRITE") == 0)    return WRITE;
+    if (strcmp(s, "READ") == 0)     return READ;
+    if (strcmp(s, "TAG") == 0)      return TAG;
+    if (strcmp(s, "COMMIT") == 0)   return COMMIT;
+    if (strcmp(s, "FLUSH") == 0)    return FLUSH;
+    if (strcmp(s, "DELETE") == 0)   return DELETE;
+    if (strcmp(s, "END") == 0)      return END;
+    return -1;
 }
