@@ -5,8 +5,7 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <commons/bitarray.h>
-
-// Definición de variables globales
+#include <sys/mman.h>
 
 t_config *storage_config = NULL;
 
@@ -20,6 +19,7 @@ int retardo_acceso_bloque;
 char *log_level;
 
 int TAMANIO_BLOQUE;
+int FS_SIZE;
 
 int storage_server;
 
@@ -27,6 +27,11 @@ typedef struct {
     int fs_size;
     int block_size;
 } Superblock;
+
+t_bitarray* bitmap = NULL;
+void* bitmap_mmap_ptr = NULL;
+size_t bitmap_bytes = 0;
+int bitmap_fd = -1;
 
 
 void iniciar_config_storage()
@@ -59,6 +64,7 @@ void leer_config()
     retardo_acceso_bloque = config_get_int_value(storage_config, "RETARDO_ACCESO_BLOQUE");
     log_level = config_get_string_value(storage_config, "LOG_LEVEL");
     TAMANIO_BLOQUE = config_get_int_value(storage_config, "TAMANIO_BLOQUE");
+    FS_SIZE = config_get_int_value(storage_config, "FS_SIZE");
 };
 
 void logear_config()
@@ -72,221 +78,267 @@ void logear_config()
     log_info(storage_logger, "TAMANIO_BLOQUE: %d", TAMANIO_BLOQUE);
 };
 
-void generar_directorios_archivos()
+void iniciar_directorios_archivos()
 {
-	crear_superblock(4096,128);
-	crear_bitmap();
-	crear_blockhash();
-	crear_directorio_physical_blocks();
-	crear_directorio_files();
+    if(fresh_start == "TRUE"){
+        log_info(storage_logger, "Inicializando FileSystem desde cero");
+        crear_superblock();
+        crear_bitmap();
+        crear_blocks_hash_index();
+        crear_directorio_physical_blocks();
+        crear_directorio_files();
+        log_info(storage_logger, "Storage inicializado");
+    }else{
+        log_info(storage_logger, "Levantando FileSystem existente");
+        leer_superblock();
+    }
 };
 
 //Creo el archivo superblock y le inserto data
-void crear_superblock(int fs_size, int block_size){ 
+void crear_superblock(){ 
 	char path_archivo[256];
-	sprintf(path_archivo, "%s/%s", punto_montaje, "superblock.config");
-	int superblock_file = open(path_archivo, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR);
-	if(superblock_file == -1){
-		log_error(storage_logger, "Error al crear el archivo superblock.config");
-		return;
-	};
+    snprintf(path_archivo, sizeof(path_archivo), "%s/superblock.config", punto_montaje);
+	int superblock_file = open(path_archivo, O_CREAT | O_WRONLY | O_TRUNC, S_IRUSR | S_IWUSR);
+    if(superblock_file == -1){
+        log_error(storage_logger, "Error al crear el superblock");
+        return;
+    }
 
-	char buffer[128];
-	int len = snprintf(buffer, sizeof(buffer), "FS_SIZE=%d\nBLOCK_SIZE=%d\n", fs_size, block_size);
-	if(write(superblock_file, buffer, len) == -1){
-		log_error(storage_logger, "Error al escribir en superblock.config");
+    char buffer[128];
+    int len = snprintf(buffer, sizeof(buffer), "FS_SIZE=%d\nBLOCK_SIZE=%d\n", FS_SIZE, TAMANIO_BLOQUE);
+    if(write(superblock_file, buffer, len) == -1){
+        log_error(storage_logger, "Error al escribir en el superblock.config");
         close(superblock_file);
         return;
-	}
-	close(superblock_file);
-    log_info(storage_logger, "Archivo superblock.config creado correctamente en %s", path_archivo);
+    }
+    fsync(superblock_file);
+    close(superblock_file);
+    log_info(storage_logger, "Archivo superblock creado");
 };
 
-int leer_superblock(Superblock *superblock) {
-    char path_superblock[256];
-    snprintf(path_superblock, sizeof(path_superblock), "%s/%s", punto_montaje, "superblock.config");
+int leer_superblock() {
+    char path_archivo[256];
+    snprintf(path_archivo, sizeof(path_archivo), "%s/superblock.config", punto_montaje);
 
-    FILE *superblock_file = fopen(path_superblock, "r");
-    if (!superblock_file) {
-        log_error(storage_logger, "Error al abrir superblock.config");
-        return -1;
+    t_config* config = config_create(path_archivo);
+    if (!config) {
+        log_error(storage_logger, "Error al leer superblock.config");
+        return;
     }
 
-    superblock->fs_size = 0;
-    superblock->block_size = 0;
-    char line[128];
-    while (fgets(line, sizeof(line), superblock_file)) {
-        if (strncmp(line, "FS_SIZE=", 8) == 0) {
-            superblock->fs_size = atoi(line + 8);
-        } else if (strncmp(line, "BLOCK_SIZE=", 11) == 0) {
-            superblock->block_size = atoi(line + 11);
-        }
-    }
-    fclose(superblock_file);
-
-    if (superblock->fs_size <= 0 || superblock->block_size <= 0) {
-        log_error(storage_logger, "Valores inválidos en superblock.config (FS_SIZE=%d, BLOCK_SIZE=%d)",
-                  superblock->fs_size, superblock->block_size);
-        return -1;
-    }
-
-    return 0;
+    FS_SIZE = config_get_int_value(config, "FS_SIZE");
+    TAMANIO_BLOQUE = config_get_int_value(config, "BLOCK_SIZE");
+    log_info(storage_logger, "Superblock leído: FS_SIZE=%d, BLOCK_SIZE=%d", FS_SIZE, TAMANIO_BLOQUE);
+    config_destroy(config);
 }
 
-t_bitarray crear_bitmap(){
+//t_bitarray* crear_bitmap(const char* punto_montaje, int fs_size, int block_size){
+t_bitarray* crear_bitmap(){
 	char path_archivo[256];
-	sprintf(path_archivo, "%s/%s", punto_montaje, "bitmap.bin");
+	//sprintf(path_archivo, "%s/%s", punto_montaje, "bitmap.bin");
+    snprintf(path_archivo, sizeof(path_archivo), "%s/bitmap.bin", punto_montaje);
+
+    int cantidad_bloques = FS_SIZE / TAMANIO_BLOQUE;
+    bitmap_bytes = (cantidad_bloques + 7) / 8;
+
 	int bitmap_file = open(path_archivo, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR);
 	if(bitmap_file == -1){
 		log_error(storage_logger, "Error al crear el archivo bitmap.bin");
-	};
+        return NULL;
+    }
+
+    //aca seteo el tamaño del bitmap
+    if(ftruncate(bitmap_file, bitmap_bytes) == -1){
+        log_error(storage_logger, "Error al setear el tamaño del bitmap");
+        close(bitmap_file);
+        return NULL;
+    }
+
+    void* bitmap_mem = mmap(NULL, bitmap_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, bitmap_file, 0);
+    if (bitmap_mem == MAP_FAILED) {
+        log_error(storage_logger, "Error en mmap de birmap");
+        close(bitmap_file);
+        return NULL;
+    }
+
+    memset(bitmap_mem, 0, bitmap_bytes);//pongo todos los bloques en 0
+    msync(bitmap_mem, bitmap_bytes, MS_SYNC);//actualizo en disco
+
+    //creo el bitmap sobre el mmap
+    t_bitarray* bitmap = bitarray_create_with_mode((char*)bitmap_mem, bitmap_bytes, LSB_FIRST);
+    bitmap_fd = bitmap_file;
+    bitmap_mmap_ptr = bitmap;
+
+    //seteo el primer bit en 0
+    bitarray_set_bit(bitmap, 0);
+
+    log_info(storage_logger, "Bitmap creado con %d bloques (%d bytes)", cantidad_bloques, bitmap_bytes);
+
+    return bitmap;
 };
-/*
-// crea o sobreescribe bitmap.bin inicializándolo en 0 (todos libres)
-t_bitarray* crear_bitmap(const char *path, size_t cantidad_bloques) {
-    size_t bytes = (cantidad_bloques + 7) / 8;
-    int fd = open(path, O_CREAT | O_RDWR | O_TRUNC, S_IRUSR | S_IWUSR);
-    if (fd == -1) {
-        log_error(storage_logger, "Error al crear %s: %s", path);
+
+void crear_blocks_hash_index(){
+    char path_archivo[256];
+    snprintf(path_archivo, sizeof(path_archivo), "%s/blocks_hash_index.config", punto_montaje);
+
+    int block_hash_index_file = open(path_archivo, O_CREAT | O_WRONLY | O_TRUNC, S_IRUSR | S_IWUSR);
+    if(block_hash_index_file == -1){
+        log_error(storage_logger, "Error al crear el block_hash_index");
         return NULL;
     }
 
-	//Ajusto el tamaño fisico del archivo a la cantidad de bytes
-    if (ftruncate(fd, bytes) == -1) {
-        log_error(storage_logger, "ftruncate fallo en %s: %s", path);
-        close(fd);
-        return NULL;
-    }
+    fsync(block_hash_index_file);
+    close(block_hash_index_file);
 
-    void *buffer = calloc(1, bytes);
-    if (!buffer) {
-        log_error(storage_logger, "No hay memoria para bitmap");
-        close(fd);
-        return NULL;
-    }
-
-    if (pwrite(fd, buffer, bytes, 0) != (ssize_t)bytes) {
-        log_error(storage_logger, "Error escribiendo bitmap a %s: %s", path);
-        free(buffer);
-        close(fd);
-        return NULL;
-    }
-    fsync(fd);
-
-    // crear t_bitarray usando LSB_FIRST (u otro que uses consistentemente)
-    t_bitarray *bitarray = bitarray_create_with_mode(buffer, bytes, LSB_FIRST);
-
-    // NOTA: bitarray->bitarray apunta a buffer; bitarray_destroy(bitmap) NO debe liberar buffer si querés
-    // mantener buffer vivo. Para simplificar: guardá el buffer en una estructura que administre su vida.
-    // Acá devolvemos el bitarray *con* buffer asociado. Recordá free(buffer) cuando destruyas bitarray.
-
-    close(fd);
-    log_info(storage_logger, "Bitmap creado en %s con %zu bloques (%zu bytes)", path, cantidad_bloques, bytes);
-    return bitarray;
+    log_info(storage_logger, "block_hash_index_file creado");
 }
-*/
 
-void crear_block_hash_index(){
-	char path_archivo[256];
-	sprintf(path_archivo, "%s/%s", punto_montaje, "block_hash_index.config");
-	int bitmap_file = open(path_archivo, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR);
-	if(bitmap_file == -1){
-		log_error(storage_logger, "Error al crear el archivo block_hash_index.config");
-	};
-};
+void crear_physical_blocks(){
+    char dir_path[256];
+    snprintf(dir_path, sizeof(dir_path), "%s/physical_blocks", punto_montaje);
+    mkdir(dir_path, 0755);//que es el 0755
 
-//TODO Crear la funcion para agregar el hach con crypto_md5()
-void agregar_bloque_hash_index(char *contenido, size_t tamano_contenido, char *nombre_bloque){
-	char path_archivo[256];
-    sprintf(path_archivo, "%s/%s", punto_montaje, "block_hash_index.config");
-	char *hash = crypto_md5(contenido, tamano_contenido);
-	if(hash == NULL){
-		log_error(storage_logger, "Error al calcular el hash MD5", nombre_bloque);
-	}
-	int fd = open(path_archivo, O_WRONLY | O_APPEND | O_CREAT, S_IRUSR | S_IWUSR);
-    if (fd == -1) {
-        log_error(storage_logger, "Error al abrir el archivo block_hash_index.config");
-        free(hash);
-        return;
-    }
-	char linea[256];
-    snprintf(linea, sizeof(linea), "%s=%s\n", hash, nombre_bloque);
-	if (write(fd, linea, strlen(linea)) == -1) {
-        log_error(storage_logger, "Error al escribir en el archivo block_hash_index.config");
-    }
-	close(fd);
-    free(hash);
-};
+    int cant_bloques = FS_SIZE / TAMANIO_BLOQUE;
 
-void crear_directorio_physical_blocks(){
-	char path_directorio[256];
-	sprintf(path_directorio, "%s/%s", punto_montaje, "physical_blocks");
-	if(mkdir(path_directorio, S_IRWXU) == -1){
-		log_error(storage_logger, "Error al crear el directorio physical_blocks");
-	}else{
-		printf("Directorio creado");
-	}
-};
+    //Inicializo el buffer en 0
+    char* buffer = calloc(1, TAMANIO_BLOQUE);
+    for (int i = 0; i < cant_bloques; i++){
+        char file_path[256];
+        snprintf(file_path, sizeof(file_path), "%s/block%04d.dat", dir_path, i);
 
-void crear_physucal_block(){
-
-	Superblock superblock;
-	if(leer_superblock(&superblock) != 0){
-		return;
-	}
-
-	int cantidad_bloques = superblock.fs_size / superblock.block_size;
-	if (superblock.fs_size % superblock.block_size != 0) {
-        log_warning(storage_logger, "FS_SIZE no es múltiplo de BLOCK_SIZE, se ignorarán bytes sobrantes");
-    }
-	char path_directorio[256];
-    snprintf(path_directorio, sizeof(path_directorio), "%s/%s", punto_montaje, "physical_blocks");
-    if (mkdir(path_directorio, S_IRWXU) == -1) {
-        log_error(storage_logger, "Error al crear el directorio physical_blocks");
-        return;
-    }
-	char *buffer = calloc(1, superblock.block_size); // Buffer de ceros para llenar los archivos
-    if (!buffer) {
-        log_error(storage_logger, "Error al asignar memoria para el buffer");
-        return;
-    }
-	for (int i = 0; i < cantidad_bloques; i++) {
-        char nombre_bloque[256];
-        snprintf(nombre_bloque, sizeof(nombre_bloque), "%s/block%04d.dat", path_directorio, i);
-
-        int fd = open(nombre_bloque, O_CREAT | O_WRONLY | O_TRUNC, S_IRUSR | S_IWUSR);
-        if (fd == -1) {
-            log_error(storage_logger, "Error al crear el archivo %s", nombre_bloque);
+        int file = open(file_path, O_CREAT | O_WRONLY | O_TRUNC, S_IRUSR | S_IWUSR);
+        if (file == -1){
+            log_error(storage_logger, "Error creando %s", file_path);
             continue;
         }
 
-        if (write(fd, buffer, superblock.block_size) != superblock.block_size) {
-            log_error(storage_logger, "Error al escribir en el archivo %s", nombre_bloque);
+        if(write(file, buffer, TAMANIO_BLOQUE) != TAMANIO_BLOQUE){
+            log_error(storage_logger, "Error inicializando %s", file_path);
         }
 
-        close(fd);
-        log_info(storage_logger, "Creado bloque %s", nombre_bloque);
+        close(file);
     }
-	free(buffer);
-    log_info(storage_logger, "Creación de %d bloques físicos completada", cantidad_bloques);
-};
 
-void crear_directorio_files(){
-	char path_directorio[256];
-	sprintf(path_directorio, "%s/%s", punto_montaje, "files");
-	if(mkdir(path_directorio, S_IRWXU) == -1){
-		log_error(storage_logger, "Error al crear el directorio physical_blocks");
-	}else{
-		printf("Directorio creado");
-	}
-};
+    free(buffer);
+    log_info(storage_logger, "physical_blocks creado");
+    
+}
+
+void crear_dir_files(){
+    char path_files[256];
+    snprintf(path_files, sizeof(path_files), "%s/files", punto_montaje);
+
+    mkdir(path_files, 0755);
+
+    //crea initial_file
+    char path_base[256];
+    snprintf(path_base, sizeof(path_base), "%s/initial_file/BASE/logical_blocks", path_files);
+    mkdir(path_base, 0755);
+
+    char path_metadata[256];
+    snprintf(path_metadata, sizeof(path_metadata), "%s/initial_file/BASE/metadata.config", path_files);
+
+    int fd = open(path_metadata, O_CREAT | O_WRONLY | O_TRUNC, S_IRUSR | S_IWUSR);
+    if (fd == -1) {
+        log_error(storage_logger, "Error creando metadata.config");
+        return;
+    }
+
+    char buffer[256];
+    int len = snprintf(buffer, sizeof(buffer),"TAMAÑO=%d\nESTADO=WORK_IN_PROGRESS\nBLOCKS=[0]\n",TAMANIO_BLOQUE);
+
+    if (write(fd, buffer, len) != len) {
+        log_error(storage_logger, "Error escribiendo metadata.config");
+        close(fd);
+        return;
+    }
+
+    fsync(fd);
+    close(fd);
+
+    char path_block0[256];
+    snprintf(path_block0, sizeof(path_block0), "%s/physical_blocks/block%04d.dat", punto_montaje, 0);
+
+    char path_logical0[256];
+    snprintf(path_logical0, sizeof(path_logical0), "%s/initial_file/BASE/logical_blocks/000000.dat", path_files);
+
+    if (link(path_block0, path_logical0) != 0) {
+        perror("Error creando hard link a block0000.dat");
+        log_error(storage_logger, "No se pudo crear el hard link de 000000.dat");
+    } else {
+        log_info(storage_logger, "Hard link creado");
+    }
+}
+
+void *atender_create(void *arg)
+{
+	t_attend_client_data *data = (t_attend_client_data *)arg;
+	int fd_cliente = data->socket_cliente;
+	t_log *logger = data->logger;
+    send(data->socket_cliente, 200, sizeof(int), 0);
+	return;
+}
+
+void *atender_truncate(void *arg)
+{
+	t_attend_client_data *data = (t_attend_client_data *)arg;
+	int fd_cliente = data->socket_cliente;
+	t_log *logger = data->logger;
+    send(data->socket_cliente, 200, sizeof(int), 0);
+	return;
+}
+
+void *atender_tag_file(void *arg)
+{
+	t_attend_client_data *data = (t_attend_client_data *)arg;
+	int fd_cliente = data->socket_cliente;
+	t_log *logger = data->logger;
+    send(data->socket_cliente, 200, sizeof(int), 0);
+	return;
+}
+
+void *atender_commit_flag(void *arg)
+{
+	t_attend_client_data *data = (t_attend_client_data *)arg;
+	int fd_cliente = data->socket_cliente;
+	t_log *logger = data->logger;
+    send(data->socket_cliente, 200, sizeof(int), 0);
+	return;
+}
+
+void *atender_struct_block(void *arg)
+{
+	t_attend_client_data *data = (t_attend_client_data *)arg;
+	int fd_cliente = data->socket_cliente;
+	t_log *logger = data->logger;
+    send(data->socket_cliente, 200, sizeof(int), 0);
+	return;
+}
+
+void *atender_reading_block(void *arg)
+{
+	t_attend_client_data *data = (t_attend_client_data *)arg;
+	int fd_cliente = data->socket_cliente;
+	t_log *logger = data->logger;
+    send(data->socket_cliente, 200, sizeof(int), 0);
+	return;
+}
+
+void *atender_delete_tag(void *arg)
+{
+	t_attend_client_data *data = (t_attend_client_data *)arg;
+	int fd_cliente = data->socket_cliente;
+	t_log *logger = data->logger;
+    send(data->socket_cliente, 200, sizeof(int), 0);
+	return;
+}
 
 int main(int argc, char *argv[])
 {
     iniciar_config_storage();
     iniciar_logger_storage();
     leer_config();
-	generar_directorios_archivos();
+	iniciar_directorios_archivos();
     // logear_config();
 
     storage_server = iniciar_servidor(puerto_escucha);
@@ -328,6 +380,69 @@ int main(int argc, char *argv[])
 						   thread_data);
 			pthread_detach(thread);
 			break;
+        case 20:
+            pthread_create(&thread,
+						   NULL,
+						   (void *)atender_create,
+						   thread_data);
+			pthread_detach(thread);
+            break;
+        case 21:
+            pthread_create(&thread,
+						   NULL,
+						   (void *)atender_create,
+						   thread_data);
+			pthread_detach(thread);
+            break;
+        case 22:
+            pthread_create(&thread,
+						   NULL,
+						   (void *)atender_create,
+						   thread_data);
+			pthread_detach(thread);
+            break;
+        case 23:
+            pthread_create(&thread,
+						   NULL,
+						   (void *)atender_create,
+						   thread_data);
+			pthread_detach(thread);
+            break;
+        case 24:
+            pthread_create(&thread,
+						   NULL,
+						   (void *)atender_create,
+						   thread_data);
+			pthread_detach(thread);
+            break;
+        case 25:
+            pthread_create(&thread,
+						   NULL,
+						   (void *)atender_create,
+						   thread_data);
+			pthread_detach(thread);
+            break;
+        case 26:
+            pthread_create(&thread,
+						   NULL,
+						   (void *)atender_create,
+						   thread_data);
+			pthread_detach(thread);
+            break;
+        case 27:
+            pthread_create(&thread,
+						   NULL,
+						   (void *)atender_create,
+						   thread_data);
+			pthread_detach(thread);
+            break;
+        case 28:
+            pthread_create(&thread,
+						   NULL,
+						   (void *)atender_create,
+						   thread_data);
+			pthread_detach(thread);
+            break;
 		default:
 			log_warning(storage_logger, "Código de operación desconocido: %d", cod_op);
 			close(thread_data->socket_cliente);
