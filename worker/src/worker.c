@@ -80,6 +80,7 @@ int main(int argc, char *argv[])
     leer_config();
     iniciar_logger_storage();
     // logear_config();
+    inicializar_tablas_paginas();
 
     int conexion_storage;
 

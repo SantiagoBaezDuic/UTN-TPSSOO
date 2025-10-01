@@ -6,6 +6,7 @@
 #include <commons/log.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include "paginacion.h"
 
 extern t_log *storage_logger;
 extern t_config *storage_config;
