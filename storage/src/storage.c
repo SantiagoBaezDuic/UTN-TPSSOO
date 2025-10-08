@@ -6,6 +6,7 @@
 #include <sys/stat.h>
 #include <commons/bitarray.h>
 #include <sys/mman.h>
+#include <strings.h>
 
 t_config *storage_config = NULL;
 
@@ -32,6 +33,14 @@ t_bitarray* bitmap = NULL;
 void* bitmap_mmap_ptr = NULL;
 size_t bitmap_bytes = 0;
 int bitmap_fd = -1;
+int codigo = 200;
+
+void crear_superblock();
+t_bitarray* crear_bitmap();
+void crear_blocks_hash_index();
+void crear_physical_blocks();
+void crear_dir_files();
+int leer_superblock();
 
 
 void iniciar_config_storage()
@@ -76,17 +85,19 @@ void logear_config()
     log_info(storage_logger, "RETARDO_ACCESO_BLOQUE: %d", retardo_acceso_bloque);
     log_info(storage_logger, "LOG_LEVEL: %s", log_level);
     log_info(storage_logger, "TAMANIO_BLOQUE: %d", TAMANIO_BLOQUE);
+    log_info(storage_logger, "______________________________________");
 };
 
 void iniciar_directorios_archivos()
 {
-    if(fresh_start == "TRUE"){
+    mkdir(punto_montaje, 0777);
+    if (strcasecmp(fresh_start, "TRUE") == 0){
         log_info(storage_logger, "Inicializando FileSystem desde cero");
         crear_superblock();
         crear_bitmap();
         crear_blocks_hash_index();
-        crear_directorio_physical_blocks();
-        crear_directorio_files();
+        crear_physical_blocks();
+        crear_dir_files();
         log_info(storage_logger, "Storage inicializado");
     }else{
         log_info(storage_logger, "Levantando FileSystem existente");
@@ -96,7 +107,7 @@ void iniciar_directorios_archivos()
 
 //Creo el archivo superblock y le inserto data
 void crear_superblock(){ 
-	char path_archivo[256];
+    char path_archivo[256];
     snprintf(path_archivo, sizeof(path_archivo), "%s/superblock.config", punto_montaje);
 	int superblock_file = open(path_archivo, O_CREAT | O_WRONLY | O_TRUNC, S_IRUSR | S_IWUSR);
     if(superblock_file == -1){
@@ -172,7 +183,7 @@ t_bitarray* crear_bitmap(){
     //seteo el primer bit en 0
     bitarray_set_bit(bitmap, 0);
 
-    log_info(storage_logger, "Bitmap creado con %d bloques (%d bytes)", cantidad_bloques, bitmap_bytes);
+    log_info(storage_logger, "Bitmap creado con %d bloques (%zu bytes)", cantidad_bloques, bitmap_bytes);
 
     return bitmap;
 };
@@ -227,16 +238,22 @@ void crear_physical_blocks(){
 void crear_dir_files(){
     char path_files[256];
     snprintf(path_files, sizeof(path_files), "%s/files", punto_montaje);
-
     mkdir(path_files, 0755);
 
-    //crea initial_file
-    char path_base[256];
-    snprintf(path_base, sizeof(path_base), "%s/initial_file/BASE/logical_blocks", path_files);
-    mkdir(path_base, 0755);
+    char path_initial[512];
+    snprintf(path_initial, sizeof(path_initial), "%s/initial_file", path_files);
+    mkdir(path_initial, 0755);
 
-    char path_metadata[256];
-    snprintf(path_metadata, sizeof(path_metadata), "%s/initial_file/BASE/metadata.config", path_files);
+    char path_base_dir[512];
+    snprintf(path_base_dir, sizeof(path_base_dir), "%s/BASE", path_initial);
+    mkdir(path_base_dir, 0755);
+
+    char path_logical[512];
+    snprintf(path_logical, sizeof(path_logical), "%s/logical_blocks", path_base_dir);
+    mkdir(path_logical, 0755);
+
+    char path_metadata[512];
+    snprintf(path_metadata, sizeof(path_metadata), "%s/metadata.config", path_base_dir);
 
     int fd = open(path_metadata, O_CREAT | O_WRONLY | O_TRUNC, S_IRUSR | S_IWUSR);
     if (fd == -1) {
@@ -245,7 +262,8 @@ void crear_dir_files(){
     }
 
     char buffer[256];
-    int len = snprintf(buffer, sizeof(buffer),"TAMAÑO=%d\nESTADO=WORK_IN_PROGRESS\nBLOCKS=[0]\n",TAMANIO_BLOQUE);
+    int len = snprintf(buffer, sizeof(buffer),
+        "TAMAÑO=%d\nESTADO=WORK_IN_PROGRESS\nBLOCKS=[0]\n", TAMANIO_BLOQUE);
 
     if (write(fd, buffer, len) != len) {
         log_error(storage_logger, "Error escribiendo metadata.config");
@@ -256,17 +274,18 @@ void crear_dir_files(){
     fsync(fd);
     close(fd);
 
-    char path_block0[256];
-    snprintf(path_block0, sizeof(path_block0), "%s/physical_blocks/block%04d.dat", punto_montaje, 0);
+    char path_block0[512];
+    snprintf(path_block0, sizeof(path_block0),
+             "%s/physical_blocks/block%04d.dat", punto_montaje, 0);
 
-    char path_logical0[256];
-    snprintf(path_logical0, sizeof(path_logical0), "%s/initial_file/BASE/logical_blocks/000000.dat", path_files);
+    char path_logical0[512];
+    snprintf(path_logical0, sizeof(path_logical0),
+             "%s/000000.dat", path_logical);
 
     if (link(path_block0, path_logical0) != 0) {
-        perror("Error creando hard link a block0000.dat");
-        log_error(storage_logger, "No se pudo crear el hard link de 000000.dat");
+        log_error(storage_logger, "Error creando hard link a block0000.dat");
     } else {
-        log_info(storage_logger, "Hard link creado");
+        log_info(storage_logger, "Hard link creado: %s → %s", path_logical0, path_block0);
     }
 }
 
@@ -275,7 +294,7 @@ void *atender_create(void *arg)
 	t_attend_client_data *data = (t_attend_client_data *)arg;
 	int fd_cliente = data->socket_cliente;
 	t_log *logger = data->logger;
-    send(data->socket_cliente, 200, sizeof(int), 0);
+    send(data->socket_cliente, &codigo, sizeof(int), 0);
 	return;
 }
 
@@ -284,52 +303,70 @@ void *atender_truncate(void *arg)
 	t_attend_client_data *data = (t_attend_client_data *)arg;
 	int fd_cliente = data->socket_cliente;
 	t_log *logger = data->logger;
-    send(data->socket_cliente, 200, sizeof(int), 0);
+    send(data->socket_cliente, &codigo, sizeof(int), 0);
 	return;
 }
 
-void *atender_tag_file(void *arg)
+void *atender_write(void *arg)
 {
 	t_attend_client_data *data = (t_attend_client_data *)arg;
 	int fd_cliente = data->socket_cliente;
 	t_log *logger = data->logger;
-    send(data->socket_cliente, 200, sizeof(int), 0);
+    send(data->socket_cliente, &codigo, sizeof(int), 0);
 	return;
 }
 
-void *atender_commit_flag(void *arg)
+void *atender_read(void *arg)
 {
 	t_attend_client_data *data = (t_attend_client_data *)arg;
 	int fd_cliente = data->socket_cliente;
 	t_log *logger = data->logger;
-    send(data->socket_cliente, 200, sizeof(int), 0);
+    send(data->socket_cliente, &codigo, sizeof(int), 0);
 	return;
 }
 
-void *atender_struct_block(void *arg)
+void *atender_tag(void *arg)
 {
 	t_attend_client_data *data = (t_attend_client_data *)arg;
 	int fd_cliente = data->socket_cliente;
 	t_log *logger = data->logger;
-    send(data->socket_cliente, 200, sizeof(int), 0);
+    send(data->socket_cliente, &codigo, sizeof(int), 0);
 	return;
 }
 
-void *atender_reading_block(void *arg)
+void *atender_commit(void *arg)
 {
 	t_attend_client_data *data = (t_attend_client_data *)arg;
 	int fd_cliente = data->socket_cliente;
 	t_log *logger = data->logger;
-    send(data->socket_cliente, 200, sizeof(int), 0);
+    send(data->socket_cliente, &codigo, sizeof(int), 0);
 	return;
 }
 
-void *atender_delete_tag(void *arg)
+void *atender_flush(void *arg)
 {
 	t_attend_client_data *data = (t_attend_client_data *)arg;
 	int fd_cliente = data->socket_cliente;
 	t_log *logger = data->logger;
-    send(data->socket_cliente, 200, sizeof(int), 0);
+    send(data->socket_cliente, &codigo, sizeof(int), 0);
+	return;
+}
+
+void *atender_delete(void *arg)
+{
+	t_attend_client_data *data = (t_attend_client_data *)arg;
+	int fd_cliente = data->socket_cliente;
+	t_log *logger = data->logger;
+    send(data->socket_cliente, &codigo, sizeof(int), 0);
+	return;
+}
+
+void *atender_end(void *arg)
+{
+	t_attend_client_data *data = (t_attend_client_data *)arg;
+	int fd_cliente = data->socket_cliente;
+	t_log *logger = data->logger;
+    send(data->socket_cliente, &codigo, sizeof(int), 0);
 	return;
 }
 
@@ -338,8 +375,8 @@ int main(int argc, char *argv[])
     iniciar_config_storage();
     iniciar_logger_storage();
     leer_config();
+    logear_config();
 	iniciar_directorios_archivos();
-    // logear_config();
 
     storage_server = iniciar_servidor(puerto_escucha);
 
@@ -390,56 +427,56 @@ int main(int argc, char *argv[])
         case 21:
             pthread_create(&thread,
 						   NULL,
-						   (void *)atender_create,
+						   (void *)atender_truncate,
 						   thread_data);
 			pthread_detach(thread);
             break;
         case 22:
             pthread_create(&thread,
 						   NULL,
-						   (void *)atender_create,
+						   (void *)atender_write,
 						   thread_data);
 			pthread_detach(thread);
             break;
         case 23:
             pthread_create(&thread,
 						   NULL,
-						   (void *)atender_create,
+						   (void *)atender_read,
 						   thread_data);
 			pthread_detach(thread);
             break;
         case 24:
             pthread_create(&thread,
 						   NULL,
-						   (void *)atender_create,
+						   (void *)atender_tag,
 						   thread_data);
 			pthread_detach(thread);
             break;
         case 25:
             pthread_create(&thread,
 						   NULL,
-						   (void *)atender_create,
+						   (void *)atender_commit,
 						   thread_data);
 			pthread_detach(thread);
             break;
         case 26:
             pthread_create(&thread,
 						   NULL,
-						   (void *)atender_create,
+						   (void *)atender_flush,
 						   thread_data);
 			pthread_detach(thread);
             break;
         case 27:
             pthread_create(&thread,
 						   NULL,
-						   (void *)atender_create,
+						   (void *)atender_delete,
 						   thread_data);
 			pthread_detach(thread);
             break;
         case 28:
             pthread_create(&thread,
 						   NULL,
-						   (void *)atender_create,
+						   (void *)atender_end,
 						   thread_data);
 			pthread_detach(thread);
             break;
