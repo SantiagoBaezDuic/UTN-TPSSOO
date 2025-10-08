@@ -12,7 +12,7 @@ int main(int argc, char* argv[]) {
     t_paquete* paquete_prioridad; 
     char* prioridad = argv[3]; 
     char* archivo_config = argv[1]; 
-    char* archivo_query = "query-example.txt"; //argv[2] 
+    char* archivo_query = argv[2]; //query-example.txt
     t_tarea* tarea = malloc(sizeof(t_tarea)); 
 
     config = iniciar_config(); 
