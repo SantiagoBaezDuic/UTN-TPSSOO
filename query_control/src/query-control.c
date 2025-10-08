@@ -1,8 +1,6 @@
 #include <utils/hello.h> 
 #include <utils/utils.h>
 
-
-
 int main(int argc, char* argv[]) {
     int handshake = 0;
     t_log* logger; 
@@ -12,7 +10,7 @@ int main(int argc, char* argv[]) {
     int conexion; 
     char* prioridad = argv[3]; 
     char* archivo_config = argv[1]; 
-    char* archivo_query = argv[2]; 
+    char* archivo_query = argv[2]; //query-example.txt
     t_tarea* tarea = malloc(sizeof(t_tarea)); 
 
     config = iniciar_config(); 
