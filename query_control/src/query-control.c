@@ -48,8 +48,8 @@ int main(int argc, char* argv[]) {
         log_error(logger, "error al enviar el handshake al master"); 
     }
 
-    paquete_archivo = crear_paquete(); 
-    paquete_prioridad = crear_paquete(); 
+    //paquete_archivo = crear_paquete(); 
+    //paquete_prioridad = crear_paquete(); 
 
     tarea->file_path = archivo_query; 
     tarea->prioridad = atoi(prioridad);
