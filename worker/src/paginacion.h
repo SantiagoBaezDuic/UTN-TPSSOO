@@ -11,7 +11,7 @@ typedef struct {
     int modificado;
 } entrada_pagina_t;
 
-t_dictionary* tablas_paginas;
+extern t_dictionary* tablas_paginas;
 
 void inicializar_tablas_paginas(void);
 void crear_tabla_para_archivo(char* nombre_archivo);

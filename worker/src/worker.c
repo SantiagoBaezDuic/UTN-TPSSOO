@@ -101,7 +101,7 @@ int main(int argc, char *argv[])
 
     int recibir_tamanio_bloque = recv(conexion_storage, &block_size, sizeof(int), MSG_WAITALL);
 
-    memoria_interna = malloc(TAM_MEMORIA);
+    memoria_interna = malloc(storage_size);
 
     log_info(worker_logger, "El tamaño de bloque recibido es: %d", block_size);
 

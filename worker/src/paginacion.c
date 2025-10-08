@@ -2,6 +2,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+t_dictionary *tablas_paginas = NULL;
+
 void inicializar_tablas_paginas(void) {
     tablas_paginas = dictionary_create();
 }
