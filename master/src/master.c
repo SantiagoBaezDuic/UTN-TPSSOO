@@ -9,10 +9,10 @@ int main(int argc, char *argv[])
 	t_log *logger = NULL;
 	t_config *config;
 	t_paquete *paquete;
-	// t_list *lista = NULL;
-	t_queue *cola_tareas = queue_create();
+	t_list* querys = NULL; 
+	t_list* workers = NULL; 
 	// exec = create_list();
-	// ready = create_list();
+	t_list* ready = list_create(); 
 	// exit = create_list();
 	int conexion;
 	int master;
@@ -22,8 +22,11 @@ int main(int argc, char *argv[])
 	char *log_level = config_get_string_value(config, "LOG_LEVEL");
 	logger = log_create("master.log", "log", 1, parse_level(log_level));
 	algoritmo = config_get_string_value(config, "ALGORITMO_PLANIFICACION");
+	querys = list_create();
+	workers = list_create();
 
-	master = iniciar_servidor(NULL);
+	master = iniciar_servidor(NULL); 
+
 
 	while (1)
 	{
@@ -39,8 +42,10 @@ int main(int argc, char *argv[])
 			continue;
 		}
 		thread_data->logger = logger;
-		thread_data->cola_tareas = cola_tareas;
-
+		thread_data->lista_tareas = ready;
+		thread_data->algoritmo = algoritmo; 
+		thread_data->lista_query = querys; 
+		thread_data->lista_worker = workers; 
 		int cod_op;
 		int bytes_recibidos = recv(thread_data->socket_cliente, &cod_op, sizeof(int), 0);
 
@@ -75,10 +80,15 @@ int main(int argc, char *argv[])
 			close(thread_data->socket_cliente);
 			free(thread_data);
 			break;
-		}
+		} 
+
+		planificador((void *)thread_data); // lanza el planificador en cada iteracion del while
 	}
 
 	config_destroy(config);
 
 	return 0;
 }
+
+
+// envio de tareas a traves de FIFO

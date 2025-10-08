@@ -4,12 +4,16 @@
 #include <commons/config.h>
 #include <readline/readline.h>
 #include <commons/collections/queue.h>
+#include <stdint.h> 
+#include <pthread.h> 
+#include <errno.h>
+#include <sys/socket.h>
 
-enum
+enum 
 {
 	QUERY_CONTROL = 0,
 	WORKER = 1
-};
+} HANDSHAKE;
 
 void *serializar_paquete(t_paquete *paquete, int bytes)
 {
@@ -290,6 +294,10 @@ t_log_level parse_level(char *level_str)
 
 // funciones de atender cliente
 
+pthread_cond_t cond_tareas = PTHREAD_COND_INITIALIZER;
+pthread_mutex_t mutex_tareas;  
+pthread_mutex_t mutex_workers; 
+
 void *atender_query(void *arg)
 {
 	t_attend_client_data *data = (t_attend_client_data *)arg;
@@ -298,26 +306,58 @@ void *atender_query(void *arg)
 	log_info(logger, "Atendiendo a un nuevo QUERY");
 	t_tarea* solicitud = recibir_tarea(fd_cliente);
 	log_info(logger, "Recibi una tarea con file: %s", solicitud->file_path);
-	queue_push(data->cola_tareas, solicitud);
-	close(fd_cliente); 
+	pthread_mutex_lock(&mutex_tareas);
+	list_add_in_index(data->lista_tareas, 0, solicitud); // Agrego la tarea al inicio de la lista
+	list_add_in_index(data->lista_query, 0, (void*)(intptr_t)fd_cliente); // Agrego el socket del query al inicio de la lista
+	pthread_cond_signal(&cond_tareas);
+	pthread_mutex_unlock(&mutex_tareas);
 	free(data);
 	return NULL;
 }
+
+
+
 
 void *atender_worker(void *arg)
 {
 	t_attend_client_data *data = (t_attend_client_data *)arg;
 	int fd_cliente = data->socket_cliente;
 	t_log *logger = data->logger;
-	t_tarea* tarea;
 	log_info(logger, "Atendiendo a un nuevo WORKER");
-	log_info(logger, "Tareas en cola: %d", queue_size(data->cola_tareas));
-	tarea = queue_pop(data->cola_tareas);
-	log_info(logger, "PRIORIDAD DE LA TAREA A ENVIAR %d", tarea->prioridad);
-	enviar_tarea(fd_cliente, tarea);
-	log_info(logger, "Envie una tarea con file: %s", tarea->file_path);
-	free(tarea);
-	close(fd_cliente);
+	// t_tarea* tarea = algoritmo_fifo();  //pido tarea fifo 
+	pthread_mutex_lock(&mutex_workers);
+	list_add(data->lista_worker, (void*)(intptr_t)fd_cliente); 
+	log_info(logger, "workers en cola: %d", list_size(data->lista_worker));
+	pthread_mutex_unlock(&mutex_workers);
+	
+	char buffer[64];
+	while(1) {
+		int bytes = read(fd_cliente, buffer, sizeof(buffer));
+
+		if(bytes == 0) {  //bytes = 0 --> cliente cerro conexion
+			pthread_mutex_lock(&mutex_workers);
+			list_remove_element(data->lista_worker, (void*)(intptr_t)fd_cliente);
+			pthread_mutex_unlock(&mutex_workers);
+
+			log_info(logger, "Worker desconectado, eliminado de la lista");
+			close(fd_cliente); //cierra el socket
+		} 
+		else
+		if(bytes < 0) {  //bytes < 0 --> hubo un error
+			if(errno == EAGAIN  ||  errno == EWOULDBLOCK)  //Si el error es EAGAIN o EWOULDBLOCK, el socket esta en modo no bloqueante --> no hay datos
+			continue;
+		}
+		else {
+			pthread_mutex_lock(&mutex_workers);
+			list_remove_element(data->lista_worker, (void*)(intptr_t)fd_cliente);
+			pthread_mutex_unlock(&mutex_workers);
+
+			log_error(logger, "Error al leer al worker");
+			close(fd_cliente);
+
+			break;
+		}
+	}
 	free(data);
 	return NULL;
 }
@@ -359,15 +399,131 @@ t_tarea* recibir_tarea(int socket_master) {
     return tarea;
 }
 
-void enviar_tarea(int socket_worker, t_tarea* tarea) {
-    // Mandamos prioridad
-    send(socket_worker, &(tarea->prioridad), sizeof(int), 0);
+int enviar_tarea(int socket_worker, t_tarea* tarea) {
+    int ret;
+	
+	// Mandamos prioridad
+   ret = send(socket_worker, &(tarea->prioridad), sizeof(int), 0);
 
+	if(ret <= 0) {
+		return -1;
+	}
+	
     // Mandamos fd_socket
-    send(socket_worker, &(tarea->fd_socket), sizeof(int), 0);
+    ret = send(socket_worker, &(tarea->fd_socket), sizeof(int), 0);
+	if(ret <= 0) {
+		return -1;
+	}
 
     // Mandamos string: primero la longitud, luego el contenido
     int len = strlen(tarea->file_path) + 1; // +1 para '\0'
-    send(socket_worker, &len, sizeof(int), 0);
-    send(socket_worker, tarea->file_path, len, 0);
+
+    ret = send(socket_worker, &len, sizeof(int), 0);
+	if(ret <= 0) {
+		return -1;
+	}
+
+    ret = send(socket_worker, tarea->file_path, len, 0);
+	if(ret <= 0) {
+		return -1;
+	}
+
+	return 0;  // todo OK
 }
+
+// funcion de los algoritmos de planificacion 
+
+/* 
+
+t_tarea* algoritmo_planificacion(char* algoritmo, t_list* lista_tareas) {
+	if(strcmp(algoritmo, "FIFO") == 0) {
+		return algoritmo_fifo();
+	} else {
+		log_warning(logger, "Algoritmo de planificación desconocido. Usando FIFO por defecto.");
+		return algoritmo_fifo();
+	}
+}
+*/
+
+// funcion de los algoritmos de planificacion para MULTIPLES
+
+// socket para CADA Worker y para CADA Query Control
+
+// utilizo hilos para manejar varios sockets al mismo tiempo
+
+
+
+
+t_tarea* algoritmo_fifo(void* arg) {
+	t_attend_client_data *data = (t_attend_client_data *)arg;
+	pthread_mutex_lock(&mutex_tareas);
+	if(list_size(data->lista_tareas) == 0) {
+		pthread_mutex_unlock(&mutex_tareas);
+		return NULL;
+	}
+
+	t_tarea* tarea = list_remove(data->lista_tareas, 0);
+	pthread_mutex_unlock(&mutex_tareas);
+	return tarea;
+}
+
+
+
+// A traves de este hilo, saco tareas de la cola y asigno a los Workers (reparto tareas)
+
+void* planificador(void* arg) { 
+	t_attend_client_data *data = (t_attend_client_data *)arg;
+	if(strcmp(data->algoritmo, "FIFO") == 0) {
+		while(1) {
+		pthread_mutex_lock(&mutex_tareas);
+		while(list_size(data->lista_tareas) == 0) {
+   			pthread_cond_wait(&cond_tareas, &mutex_tareas);
+		}
+	}
+
+
+	pthread_mutex_lock(&mutex_workers);
+	if(list_size(data->lista_worker) == 0) {
+		pthread_mutex_unlock(&mutex_workers);
+		t_tarea* tarea = algoritmo_fifo((void *)data); 
+		pthread_mutex_lock(&mutex_tareas);
+		list_add_in_index(data->lista_tareas, 0, tarea);  //reencola la tarea al inicio
+		pthread_mutex_unlock(&mutex_tareas);
+		sleep(1); //espera antes de volver a intentar 
+	}
+
+	t_tarea* tarea = algoritmo_fifo((void *)data); 
+
+	int socket_worker = (int)(intptr_t)list_remove(data->lista_worker, 0);
+
+	
+	
+	if(enviar_tarea(socket_worker, tarea) != 0) {
+		log_error(logger, "Worker %d desconectado, se elimina de la lista", socket_worker);
+		close(socket_worker);
+		free(tarea->file_path);
+		free(tarea);
+		return NULL; 
+	}
+	pthread_mutex_unlock(&mutex_workers);
+
+	enviar_tarea(socket_worker, tarea);
+	log_info(logger, "Tarea %s enviada al Worker %d", tarea->file_path, socket_worker);
+
+
+	//Vuelve a estar disponible el worker
+	pthread_mutex_lock(&mutex_workers);
+	list_add(data->lista_worker, (void*)(intptr_t)socket_worker);
+	pthread_mutex_unlock(&mutex_workers);
+
+	free(tarea->file_path);
+	free(tarea);
+
+	}
+
+	return NULL;
+
+}
+
+
+//QUERY --> (cola de tareas FIFO) --> PLANIFICADOR --> (lista de Workers) --> WORKERSSS

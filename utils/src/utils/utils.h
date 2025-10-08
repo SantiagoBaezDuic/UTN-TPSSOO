@@ -88,7 +88,10 @@ typedef struct
 {
 	int socket_cliente;
 	t_log *logger;
-	t_queue* cola_tareas;
+	t_list* lista_tareas; 
+	t_list* lista_worker;
+	t_list* lista_query;
+	char* algoritmo; 
 } t_attend_client_data;
 
 typedef struct
@@ -103,5 +106,9 @@ void *atender_worker(void *arg);
 void *atender_worker_storage(void *arg);
 
 // tareas
-void enviar_tarea(int socket_fd, t_tarea* tarea);
-t_tarea* recibir_tarea(int socket_fd);
+int enviar_tarea(int socket_fd, t_tarea* tarea);
+t_tarea* recibir_tarea(int socket_fd); 
+
+
+
+void* planificador(void* arg); 

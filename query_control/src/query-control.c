@@ -8,8 +8,6 @@ int main(int argc, char* argv[]) {
     char* ip_master; 
     char* puerto_master; 
     int conexion; 
-    t_paquete* paquete_archivo; 
-    t_paquete* paquete_prioridad; 
     char* prioridad = argv[3]; 
     char* archivo_config = argv[1]; 
     char* archivo_query = argv[2]; //query-example.txt
@@ -71,9 +69,9 @@ int main(int argc, char* argv[]) {
 	
 
     // Queda a la espera de los mensajes del master 
-
-    recibir_mensaje(conexion); 
-
+    char* mensaje; 
+    int resultado = recv(conexion, mensaje, sizeof(int), 0);
+    /*
     while(1) {
         int cod_op = recibir_operacion(conexion); 
         switch(cod_op)
@@ -89,6 +87,22 @@ int main(int argc, char* argv[]) {
                 break; 
         }
     }
+    */
+
+   switch(resultado) {
+        case -1: 
+            log_error(logger, "se ha desconectado el master"); 
+            log_destroy(logger); 
+            break; 
+        case 0: 
+            log_info(logger, "la tarea se ha finalizado con exito");
+            log_destroy(logger); 
+            break;  
+        default: 
+            log_info(logger, mensaje); 
+            log_destroy(logger); 
+            break; 
+   }
 
     config_destroy(config);
 
