@@ -91,6 +91,7 @@ typedef struct
 	t_list* lista_tareas; 
 	t_list* lista_worker;
 	t_list* lista_query;
+	int tiempo; 
 	char* algoritmo; 
 } t_attend_client_data;
 

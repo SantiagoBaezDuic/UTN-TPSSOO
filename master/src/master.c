@@ -24,8 +24,10 @@ int main(int argc, char *argv[])
 	algoritmo = config_get_string_value(config, "ALGORITMO_PLANIFICACION");
 	querys = list_create();
 	workers = list_create();
+	int tiempo_aging = config_get_int_value(config, "ALGORITMO_PLANIFICACION");
 
 	master = iniciar_servidor(NULL); 
+	int queryId = 0; 
 
 
 	while (1)
@@ -46,6 +48,7 @@ int main(int argc, char *argv[])
 		thread_data->algoritmo = algoritmo; 
 		thread_data->lista_query = querys; 
 		thread_data->lista_worker = workers; 
+		thread_data->tiempo = tiempo_aging; 
 		int cod_op;
 		int bytes_recibidos = recv(thread_data->socket_cliente, &cod_op, sizeof(int), 0);
 
