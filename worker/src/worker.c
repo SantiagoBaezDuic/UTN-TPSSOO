@@ -144,8 +144,20 @@ int main(int argc, char *argv[])
 
     char linea[512];
 
-    while (fgets(linea, sizeof(linea), file) != NULL)
+    bool keepRunning = true;
+
+    int currentInstruction = 0;
+
+    while (fgets(linea, sizeof(linea), file) != NULL && keepRunning)
     {
+        currentInstruction = tarea->pc;
+
+        // Avanzar hasta la línea indicada por el PC
+        for (int i = 0; i < currentInstruction; i++)
+        {
+            fgets(linea, sizeof(linea), file);
+        }
+        
         linea[strcspn(linea, "\r\n")] = '\0';
         char **tokens = string_split(linea, " ");
         int cmd = command_from_string(tokens[0]);
@@ -184,6 +196,9 @@ int main(int argc, char *argv[])
                 log_error(worker_logger, "Comando no reconocido: %s", tokens[0]);
                 break;
             }
+
+            currentInstruction++;
+            tarea->pc = currentInstruction;
 
             string_array_destroy(tokens);
         }

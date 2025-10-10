@@ -4,16 +4,10 @@
 #include <commons/config.h>
 #include <readline/readline.h>
 #include <commons/collections/queue.h>
-#include <stdint.h> 
-#include <pthread.h> 
+#include <stdint.h>
+#include <pthread.h>
 #include <errno.h>
 #include <sys/socket.h>
-
-enum 
-{
-	QUERY_CONTROL = 0,
-	WORKER = 1
-} HANDSHAKE;
 
 void *serializar_paquete(t_paquete *paquete, int bytes)
 {
@@ -307,8 +301,8 @@ void *atender_query(void *arg)
 	t_tarea* solicitud = recibir_tarea(fd_cliente);
 	log_info(logger, "Se conecta un Query Control para Ejecutar la Query %s con prioridad %d id asignado %d nivel de multiprocesamiento %d", solicitud->file_path, solicitud->prioridad, fd_cliente, list_size(data->lista_worker));
 	pthread_mutex_lock(&mutex_tareas);
-	list_add_in_index(data->lista_tareas, 0, solicitud); // Agrego la tarea al inicio de la lista
-	list_add_in_index(data->lista_query, 0, (void*)(intptr_t)fd_cliente); // Agrego el socket del query al inicio de la lista
+	list_add_in_index(data->lista_tareas, 0, solicitud);				   // Agrego la tarea al inicio de la lista
+	list_add_in_index(data->lista_query, 0, (void *)(intptr_t)fd_cliente); // Agrego el socket del query al inicio de la lista
 	pthread_cond_signal(&cond_tareas);
 	pthread_mutex_unlock(&mutex_tareas);
 	char buffer[64];
@@ -342,28 +336,38 @@ void *atender_query(void *arg)
 	return NULL;
 }
 
-
-
-
 void *atender_worker(void *arg)
 {
 	t_attend_client_data *data = (t_attend_client_data *)arg;
 	int fd_cliente = data->socket_cliente;
 	t_log *logger = data->logger;
+<<<<<<< Updated upstream
 	// t_tarea* tarea = algoritmo_fifo();  //pido tarea fifo 
 	pthread_mutex_lock(&mutex_workers);
 	list_add(data->lista_worker, (void*)(intptr_t)fd_cliente); 
 	pthread_mutex_unlock(&mutex_workers);
 	log_info(logger, "Se conecta el worker %d - cantidad total de workers %d", fd_cliente, list_size(data->lista_worker));
 	
+=======
+	log_info(logger, "Atendiendo a un nuevo WORKER");
+	// t_tarea* tarea = algoritmo_fifo();  //pido tarea fifo
+	pthread_mutex_lock(&mutex_workers);
+	list_add(data->lista_worker, (void *)(intptr_t)fd_cliente);
+	log_info(logger, "workers en cola: %d", list_size(data->lista_worker));
+	pthread_mutex_unlock(&mutex_workers);
+
+>>>>>>> Stashed changes
 	char buffer[64];
-	while(1) {
+	while (1)
+	{
 		int bytes = read(fd_cliente, buffer, sizeof(buffer));
 
-		if(bytes == 0) {  //bytes = 0 --> cliente cerro conexion
+		if (bytes == 0)
+		{ // bytes = 0 --> cliente cerro conexion
 			pthread_mutex_lock(&mutex_workers);
-			list_remove_element(data->lista_worker, (void*)(intptr_t)fd_cliente);
+			list_remove_element(data->lista_worker, (void *)(intptr_t)fd_cliente);
 			pthread_mutex_unlock(&mutex_workers);
+<<<<<<< Updated upstream
 			log_info(logger, "Se desconecta el worker %d - se finaliza la Query id (falta decir que query tiene asignada), cantidad total de Workers %d", fd_cliente, list_size(data->lista_worker));
 			close(fd_cliente); //cierra el socket
 		} 
@@ -371,10 +375,21 @@ void *atender_worker(void *arg)
 		if(bytes < 0) {  //bytes < 0 --> hubo un error
 			if(errno == EAGAIN  ||  errno == EWOULDBLOCK)  //Si el error es EAGAIN o EWOULDBLOCK, el socket esta en modo no bloqueante --> no hay datos
 			continue;
+=======
+
+			log_info(logger, "Worker desconectado, eliminado de la lista");
+			close(fd_cliente); // cierra el socket
+>>>>>>> Stashed changes
 		}
-		else {
+		else if (bytes < 0)
+		{												 // bytes < 0 --> hubo un error
+			if (errno == EAGAIN || errno == EWOULDBLOCK) // Si el error es EAGAIN o EWOULDBLOCK, el socket esta en modo no bloqueante --> no hay datos
+				continue;
+		}
+		else
+		{
 			pthread_mutex_lock(&mutex_workers);
-			list_remove_element(data->lista_worker, (void*)(intptr_t)fd_cliente);
+			list_remove_element(data->lista_worker, (void *)(intptr_t)fd_cliente);
 			pthread_mutex_unlock(&mutex_workers);
 
 			log_error(logger, "Error al leer al worker");
@@ -404,61 +419,82 @@ void *atender_worker_storage(void *arg)
 	return NULL;
 }
 
-t_tarea* recibir_tarea(int socket_master) {
-    t_tarea* tarea = malloc(sizeof(t_tarea));
+t_tarea *recibir_tarea(int socket_master)
+{
+	t_tarea *tarea = malloc(sizeof(t_tarea));
 
-    // Recibir prioridad
-    recv(socket_master, &(tarea->prioridad), sizeof(int), MSG_WAITALL);
+	// Recibir prioridad
+	recv(socket_master, &(tarea->prioridad), sizeof(int), MSG_WAITALL);
 
-    // Recibir fd_socket
-    recv(socket_master, &(tarea->fd_socket), sizeof(int), MSG_WAITALL);
+	// Recibir fd_socket
+	recv(socket_master, &(tarea->fd_socket), sizeof(int), MSG_WAITALL);
 
-    // Recibir longitud del string
-    int len;
-    recv(socket_master, &len, sizeof(int), MSG_WAITALL);
+	// Recibir longitud del string
+	int len;
+	recv(socket_master, &len, sizeof(int), MSG_WAITALL);
 
-    // Reservar memoria y recibir string
-    tarea->file_path = malloc(len);
-    recv(socket_master, tarea->file_path, len, MSG_WAITALL);
+	// Reservar memoria y recibir string
+	tarea->file_path = malloc(len);
+	recv(socket_master, tarea->file_path, len, MSG_WAITALL);
 
+<<<<<<< Updated upstream
     return tarea;
 }Pc
+=======
+	// Recibir contador de programa
+	recv(socket_master, &(tarea->pc), sizeof(int), MSG_WAITALL);
 
-int enviar_tarea(int socket_worker, t_tarea* tarea) {
-    int ret;
-	
+	return tarea;
+}
+>>>>>>> Stashed changes
+
+int enviar_tarea(int socket_worker, t_tarea *tarea)
+{
+	int ret;
+
 	// Mandamos prioridad
-   ret = send(socket_worker, &(tarea->prioridad), sizeof(int), 0);
+	ret = send(socket_worker, &(tarea->prioridad), sizeof(int), 0);
 
-	if(ret <= 0) {
-		return -1;
-	}
-	
-    // Mandamos fd_socket
-    ret = send(socket_worker, &(tarea->fd_socket), sizeof(int), 0);
-	if(ret <= 0) {
+	if (ret <= 0)
+	{
 		return -1;
 	}
 
-    // Mandamos string: primero la longitud, luego el contenido
-    int len = strlen(tarea->file_path) + 1; // +1 para '\0'
-
-    ret = send(socket_worker, &len, sizeof(int), 0);
-	if(ret <= 0) {
+	// Mandamos fd_socket
+	ret = send(socket_worker, &(tarea->fd_socket), sizeof(int), 0);
+	if (ret <= 0)
+	{
 		return -1;
 	}
 
-    ret = send(socket_worker, tarea->file_path, len, 0);
-	if(ret <= 0) {
+	// Mandamos string: primero la longitud, luego el contenido
+	int len = strlen(tarea->file_path) + 1; // +1 para '\0'
+
+	ret = send(socket_worker, &len, sizeof(int), 0);
+	if (ret <= 0)
+	{
 		return -1;
 	}
 
-	return 0;  // todo OK
+	ret = send(socket_worker, tarea->file_path, len, 0);
+	if (ret <= 0)
+	{
+		return -1;
+	}
+
+	// Mandamos contador de programa
+	ret = send(socket_worker, &(tarea->pc), sizeof(int), 0);
+	if (ret <= 0)
+	{
+		return -1;
+	}
+
+	return 0; // todo OK
 }
 
-// funcion de los algoritmos de planificacion 
+// funcion de los algoritmos de planificacion
 
-/* 
+/*
 
 t_tarea* algoritmo_planificacion(char* algoritmo, t_list* lista_tareas) {
 	if(strcmp(algoritmo, "FIFO") == 0) {
@@ -476,22 +512,22 @@ t_tarea* algoritmo_planificacion(char* algoritmo, t_list* lista_tareas) {
 
 // utilizo hilos para manejar varios sockets al mismo tiempo
 
-
-
-
-t_tarea* algoritmo_fifo(void* arg) {
+t_tarea *algoritmo_fifo(void *arg)
+{
 	t_attend_client_data *data = (t_attend_client_data *)arg;
 	pthread_mutex_lock(&mutex_tareas);
-	if(list_size(data->lista_tareas) == 0) {
+	if (list_size(data->lista_tareas) == 0)
+	{
 		pthread_mutex_unlock(&mutex_tareas);
 		return NULL;
 	}
 
-	t_tarea* tarea = list_remove(data->lista_tareas, 0);
+	t_tarea *tarea = list_remove(data->lista_tareas, 0);
 	pthread_mutex_unlock(&mutex_tareas);
 	return tarea;
 }
 
+<<<<<<< Updated upstream
 // comparador de prioridades para el aging 
 
 bool prioridad_menor(void* tarea1, void* tarea2) {
@@ -513,40 +549,64 @@ t_tarea* algoritmo_aging(void* arg) {
 	return tarea;
 }
 
+=======
+>>>>>>> Stashed changes
 // A traves de este hilo, saco tareas de la cola y asigno a los Workers (reparto tareas)
 
-void* planificador(void* arg) { 
+void *planificador(void *arg)
+{
 	t_attend_client_data *data = (t_attend_client_data *)arg;
-	if(strcmp(data->algoritmo, "FIFO") == 0) {
-		while(1) {
-		pthread_mutex_lock(&mutex_tareas);
-		while(list_size(data->lista_tareas) == 0) {
-   			pthread_cond_wait(&cond_tareas, &mutex_tareas);
+	if (strcmp(data->algoritmo, "FIFO") == 0)
+	{
+		while (1)
+		{
+			pthread_mutex_lock(&mutex_tareas);
+			while (list_size(data->lista_tareas) == 0)
+			{
+				pthread_cond_wait(&cond_tareas, &mutex_tareas);
+			}
 		}
+<<<<<<< Updated upstream
 	} 
+=======
+>>>>>>> Stashed changes
 
+		pthread_mutex_lock(&mutex_workers);
+		if (list_size(data->lista_worker) == 0)
+		{
+			pthread_mutex_unlock(&mutex_workers);
+			t_tarea *tarea = algoritmo_fifo((void *)data);
+			pthread_mutex_lock(&mutex_tareas);
+			list_add_in_index(data->lista_tareas, 0, tarea); // reencola la tarea al inicio
+			pthread_mutex_unlock(&mutex_tareas);
+			sleep(1); // espera antes de volver a intentar
+		}
 
-	pthread_mutex_lock(&mutex_workers);
-	if(list_size(data->lista_worker) == 0) {
+		t_tarea *tarea = algoritmo_fifo((void *)data);
+
+		int socket_worker = (int)(intptr_t)list_remove(data->lista_worker, 0);
+
+		if (enviar_tarea(socket_worker, tarea) != 0)
+		{
+			log_error(logger, "Worker %d desconectado, se elimina de la lista", socket_worker);
+			close(socket_worker);
+			free(tarea->file_path);
+			free(tarea);
+			return NULL;
+		}
 		pthread_mutex_unlock(&mutex_workers);
-		t_tarea* tarea = algoritmo_fifo((void *)data); 
-		pthread_mutex_lock(&mutex_tareas);
-		list_add_in_index(data->lista_tareas, 0, tarea);  //reencola la tarea al inicio
-		pthread_mutex_unlock(&mutex_tareas);
-		sleep(1); //espera antes de volver a intentar 
-	}
 
-	t_tarea* tarea = algoritmo_fifo((void *)data); 
+		enviar_tarea(socket_worker, tarea);
+		log_info(logger, "Tarea %s enviada al Worker %d", tarea->file_path, socket_worker);
 
-	int socket_worker = (int)(intptr_t)list_remove(data->lista_worker, 0);
+		// Vuelve a estar disponible el worker
+		pthread_mutex_lock(&mutex_workers);
+		list_add(data->lista_worker, (void *)(intptr_t)socket_worker);
+		pthread_mutex_unlock(&mutex_workers);
 
-	
-	
-	if(enviar_tarea(socket_worker, tarea) != 0) {
-		log_error(logger, "Worker %d desconectado, se elimina de la lista", socket_worker);
-		close(socket_worker);
 		free(tarea->file_path);
 		free(tarea);
+<<<<<<< Updated upstream
 		return NULL; 
 	}
 	pthread_mutex_unlock(&mutex_workers);
@@ -611,12 +671,14 @@ void* planificador(void* arg) {
 	free(tarea->file_path);
 	free(tarea);
 
+=======
+>>>>>>> Stashed changes
 	}
 
 	return NULL;
-
 }
 
+<<<<<<< Updated upstream
 
 /*
 void desalojo_master() {
@@ -651,3 +713,6 @@ output de la query al query control
 
 */
 //QUERY --> (cola de tareas FIFO) --> PLANIFICADOR --> (lista de Workers) --> WORKERSSS
+=======
+// QUERY --> (cola de tareas FIFO) --> PLANIFICADOR --> (lista de Workers) --> WORKERSSS
+>>>>>>> Stashed changes
