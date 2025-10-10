@@ -422,7 +422,7 @@ t_tarea* recibir_tarea(int socket_master) {
     recv(socket_master, tarea->file_path, len, MSG_WAITALL);
 
     return tarea;
-}
+}Pc
 
 int enviar_tarea(int socket_worker, t_tarea* tarea) {
     int ret;
@@ -618,4 +618,36 @@ void* planificador(void* arg) {
 }
 
 
+/*
+void desalojo_master() {
+	// si el algoritmo es RR, se envia una señal de desalojo a los workers cada cierto tiempo 
+	// que es el tiempo de desalojo configurado en el archivo de config del master 
+	send_signal_to_workers();
+	recv_PC();
+	// si el algoritmo es FIFO o AGING, no se hace nada 
+}
+*/
+/*
+void desalojo_worker() {
+	recv_desalojo(); 
+	send_PC;
+	// si el algoritmo es RR, el worker debe interrumpir la tarea que esta ejecutando y volver a la espera de una nueva tarea 
+	// si el algoritmo es FIFO o AGING, no se hace nada 
+}
+
+thread --> worker --> desalojo --> otra tarea 
+
+thread --> master --> PC --> ejecutas la tarea desde Pc mandado 
+
+
+ejecucion(tarea->PC) 
+
+
+// master tiene que estar al tanto de caso de error leyendo la query o en caso de terminarse la query  
+
+output de la query al query control 
+
+
+
+*/
 //QUERY --> (cola de tareas FIFO) --> PLANIFICADOR --> (lista de Workers) --> WORKERSSS

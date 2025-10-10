@@ -39,6 +39,7 @@ typedef struct {
 	int prioridad;
 	int fd_socket;
 	char* file_path;
+	int PC = 0; // Program Counter (opcional, puede ser útil para seguimiento)
 } t_tarea;
 
 typedef struct {

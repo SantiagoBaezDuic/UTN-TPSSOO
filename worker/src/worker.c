@@ -114,7 +114,7 @@ int main(int argc, char *argv[])
         log_info(worker_logger, "Conexion al Master exitosa. IP: %s, Puerto: %s", ip_master, puerto_master);
     }
     else
-    {
+   {
         log_info(worker_logger, "Error de conexion al Master.");
     }
 

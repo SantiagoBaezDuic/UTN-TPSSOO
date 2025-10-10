@@ -27,7 +27,6 @@ int main(int argc, char *argv[])
 	int tiempo_aging = config_get_int_value(config, "ALGORITMO_PLANIFICACION");
 
 	master = iniciar_servidor(NULL); 
-	int queryId = 0; 
 
 
 	while (1)
