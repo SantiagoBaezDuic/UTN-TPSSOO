@@ -69,40 +69,23 @@ int main(int argc, char* argv[]) {
 	
 
     // Queda a la espera de los mensajes del master 
-    char* mensaje; 
-    int resultado = recv(conexion, mensaje, sizeof(int), 0);
-    /*
-    while(1) {
-        int cod_op = recibir_operacion(conexion); 
-        switch(cod_op)
-        {
-            case MENSAJE: 
-                recibir_mensaje(conexion); 
-                break; 
-            case PAQUETE: 
-                recibir_paquete(conexion); 
-            case -1: 
-                log_info(logger,"Query finalizada - No se recibe mas informacion de master"); 
-                terminar_programa(conexion, logger, config); 
-                break; 
-        }
-    }
-    */
+    char* lectura; 
+    int resultado = recibir_tarea(conexion);
+    bytes = recv(conexion, &lectura, sizeof(lectura), 0);
 
-   switch(resultado) {
-        case -1: 
-            log_error(logger, "se ha desconectado el master"); 
-            log_destroy(logger); 
-            break; 
-        case 0: 
-            log_info(logger, "la tarea se ha finalizado con exito");
-            log_destroy(logger); 
-            break;  
-        default: 
-            log_info(logger, mensaje); 
-            log_destroy(logger); 
-            break; 
-   }
+
+   if(resultado != NULL && bytes == 0) {
+        log_info(logger, "la tarea se ha finalizado con exito");
+        log_destroy(logger);
+        liberar_tarea(tarea);
+    } else if (resultado != NULL && bytes > 0) {
+        log_info(logger, "Lectura Realizada: %s - contenido %s", resultado->file_path, lectura);
+        log_destroy(logger);
+        liberar_tarea(tarea);
+    } else {
+        log_error(logger, "se ha desconectado el master"); 
+        log_destroy(logger);
+    }
 
     config_destroy(config);
 

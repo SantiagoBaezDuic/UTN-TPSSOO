@@ -21,6 +21,7 @@ typedef enum
 	MENSAJE,
 	PAQUETE,
 	TAM_BLOQUE,
+	DESALOJO,
 } op_code;
 
 typedef struct
@@ -39,7 +40,7 @@ typedef struct {
 	int prioridad;
 	int fd_socket;
 	char* file_path;
-	int PC = 0; // Program Counter (opcional, puede ser útil para seguimiento)
+	int PC; // Program Counter (opcional, puede ser útil para seguimiento)
 } t_tarea;
 
 typedef struct {
@@ -109,8 +110,7 @@ void *atender_worker_storage(void *arg);
 
 // tareas
 int enviar_tarea(int socket_fd, t_tarea* tarea);
-t_tarea* recibir_tarea(int socket_fd); 
-
-
+t_tarea* recibir_tarea(int socket_fd);
+void liberar_tarea(t_tarea* tarea);
 
 void* planificador(void* arg); 

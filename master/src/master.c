@@ -27,13 +27,26 @@ int main(int argc, char *argv[])
 	int tiempo_aging = config_get_int_value(config, "ALGORITMO_PLANIFICACION");
 
 	master = iniciar_servidor(NULL); 
+	pthread_t thread;
+	pthread_t thread_planificador;
+	t_attend_client_data *thread_data = malloc(sizeof(t_attend_client_data));
+	t_attend_client_data *planificador_data = malloc(sizeof(t_attend_client_data));
 
+	// data planificador 
+	planificador_data->logger = logger;
+	planificador_data->lista_tareas = ready;
+	planificador_data->algoritmo = algoritmo;
+	planificador_data->lista_query = querys;
+	planificador_data->lista_worker = workers;
+	planificador_data->tiempo = tiempo_aging;
 
+	
 	while (1)
 	{
-		pthread_t thread;
-
-		t_attend_client_data *thread_data = malloc(sizeof(t_attend_client_data));
+		pthread_create(&thread_planificador,
+				   NULL,
+				   (void *)planificador,
+				   planificador_data);
 		thread_data->socket_cliente = accept(master, NULL, NULL);
 
 		if (thread_data->socket_cliente == -1)
@@ -84,9 +97,10 @@ int main(int argc, char *argv[])
 			break;
 		} 
 
-		planificador((void *)thread_data); // lanza el planificador en cada iteracion del while
 	}
-
+	free(thread_data);
+	free(planificador_data);
+	log_destroy(logger);
 	config_destroy(config);
 
 	return 0;
