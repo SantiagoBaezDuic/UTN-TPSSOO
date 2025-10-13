@@ -40,6 +40,7 @@ typedef struct {
 	int prioridad;
 	int fd_socket;
 	char* file_path;
+	int Id; // Identificador único de la tarea
 	int PC; // Program Counter (opcional, puede ser útil para seguimiento)
 } t_tarea;
 
@@ -93,6 +94,8 @@ typedef struct
 	t_list* lista_tareas; 
 	t_list* lista_worker;
 	t_list* lista_query;
+	int Id;
+	int workerId;
 	int tiempo; 
 	char* algoritmo; 
 } t_attend_client_data;
@@ -101,11 +104,29 @@ typedef struct
 {
 	int socket_cliente;
 	t_log *logger;
+	t_tarea* tarea; 
+	t_list* lista_tareas; 
+	t_list* lista_worker;
+} t_attend_client_data_result;
+
+typedef struct
+{
+	int socket_cliente;
+	t_log *logger;
+	t_tarea* tarea; 
+	t_list* lista_tareas; 
+	t_list* lista_worker; 
+} t_attend_client_data_desalojo;
+
+typedef struct
+{
+	int socket_cliente;
+	t_log *logger;
 	int block_size;
 } t_attend_client_data_storage;
 
-void *atender_query(void *arg);
-void *atender_worker(void *arg);
+void *atender_query(t_attend_client_data *arg);
+void *atender_worker(t_attend_client_data *arg);
 void *atender_worker_storage(void *arg);
 
 // tareas

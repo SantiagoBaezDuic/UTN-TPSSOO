@@ -70,7 +70,7 @@ int main(int argc, char* argv[]) {
 
     // Queda a la espera de los mensajes del master 
     char* lectura; 
-    int resultado = recibir_tarea(conexion);
+    t_tarea* resultado = recibir_tarea(conexion);
     bytes = recv(conexion, &lectura, sizeof(lectura), 0);
 
 

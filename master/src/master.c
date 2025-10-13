@@ -17,6 +17,8 @@ int main(int argc, char *argv[])
 	int conexion;
 	int master;
 	char *algoritmo;
+	int queryId = 0;
+	int workerId = 0;
 
 	config = config_create("master.config");
 	char *log_level = config_get_string_value(config, "LOG_LEVEL");
@@ -57,10 +59,12 @@ int main(int argc, char *argv[])
 		}
 		thread_data->logger = logger;
 		thread_data->lista_tareas = ready;
-		thread_data->algoritmo = algoritmo; 
 		thread_data->lista_query = querys; 
 		thread_data->lista_worker = workers; 
-		thread_data->tiempo = tiempo_aging; 
+		thread_data->Id = queryId;
+		queryId++;
+		thread_data->workerId = workerId;
+		workerId++;
 		int cod_op;
 		int bytes_recibidos = recv(thread_data->socket_cliente, &cod_op, sizeof(int), 0);
 
@@ -78,14 +82,14 @@ int main(int argc, char *argv[])
 		case 0:
 			pthread_create(&thread,
 						   NULL,
-						   (void *)atender_query,
+						   (t_attend_client_data *)atender_query,
 						   thread_data);
 			pthread_detach(thread);
 			break;
 		case 1:
 			pthread_create(&thread,
 						   NULL,
-						   (void *)atender_worker,
+						   (t_attend_client_data *)atender_worker,
 						   thread_data);
 			pthread_detach(thread);
 
@@ -107,4 +111,3 @@ int main(int argc, char *argv[])
 }
 
 
-// envio de tareas a traves de FIFO
