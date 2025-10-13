@@ -26,7 +26,7 @@ int main(int argc, char *argv[])
 	algoritmo = config_get_string_value(config, "ALGORITMO_PLANIFICACION");
 	querys = list_create();
 	workers = list_create();
-	int tiempo_aging = config_get_int_value(config, "ALGORITMO_PLANIFICACION");
+	int tiempo_aging = config_get_int_value(config, "TIEMPO_AGING");
 
 	master = iniciar_servidor(NULL); 
 	pthread_t thread;
@@ -41,6 +41,7 @@ int main(int argc, char *argv[])
 	planificador_data->lista_query = querys;
 	planificador_data->lista_worker = workers;
 	planificador_data->tiempo = tiempo_aging;
+
 
 	
 	while (1)
@@ -62,6 +63,7 @@ int main(int argc, char *argv[])
 		thread_data->lista_query = querys; 
 		thread_data->lista_worker = workers; 
 		thread_data->Id = queryId;
+		thread_data->tiempo = tiempo_aging;
 		queryId++;
 		thread_data->workerId = workerId;
 		workerId++;

@@ -6,7 +6,7 @@
       "type": "cppdbg",
       "request": "launch",
       "program": "${workspaceFolder}/bin/${workspaceFolderBasename}",
-      "args": ["query_control.config", "query-example.txt", "2"],
+      "args": ["query_control.config", "query-example.txt", "20"],
       "stopAtEntry": false,
       "cwd": "${workspaceFolder}",
       "environment": [],

@@ -8,6 +8,7 @@
 #include <pthread.h> 
 #include <errno.h>
 #include <sys/socket.h>
+#include <commons/temporal.h>
 
 enum 
 {
@@ -299,6 +300,30 @@ pthread_mutex_t mutex_tareas;
 pthread_mutex_t mutex_workers; 
 pthread_mutex_t mutex_queries; 
 
+void*aging_thread(t_attend_client_data* arg) {
+	t_attend_client_data *data = (t_attend_client_data *)arg;
+	t_temporal* cronometro = temporal_create();
+	int tiempo = temporal_gettime(cronometro);
+	while(1) {
+		tiempo = temporal_gettime(cronometro);
+		if(tiempo >= data->tiempo && data->tarea->prioridad > 0 && data->tiempo > 0) {
+			pthread_mutex_lock(&mutex_tareas);
+			arg->tarea->prioridad -= 1; // Decremento la prioridad de la tarea
+			pthread_mutex_unlock(&mutex_tareas);
+			temporal_destroy(cronometro); // Reinicio el cronómetro
+			cronometro = temporal_create();
+			tiempo = 0;
+			log_info(data->logger, "nueva prioridad tarea  %d es: %d", data->tarea->Id, data->tarea->prioridad);
+		} else if (data->tarea->prioridad == 0){
+			return NULL; // Si la prioridad ya es 0, salgo del hilo
+		} else if (data->tiempo == 0) {
+			return NULL; // Si el tiempo de aging es 0, no hay aging en realidad y estamos haciendo un algoritmo de prioridades sin aging
+		}
+	}
+	
+	return NULL;
+}
+
 void* atender_query(t_attend_client_data* arg)
 {
 	t_attend_client_data *data = (t_attend_client_data *)arg;
@@ -312,14 +337,25 @@ void* atender_query(t_attend_client_data* arg)
 	list_add_in_index(data->lista_query, 0, (void*)(intptr_t)fd_cliente); // Agrego el socket del query al inicio de la lista
 	pthread_cond_signal(&cond_tareas);
 	pthread_mutex_unlock(&mutex_tareas);
+
+	// aging 
+
+	pthread_t thread_aging;
+	t_attend_client_data *data_aging = malloc(sizeof(t_attend_client_data));
+	data_aging->tarea = solicitud;
+	data_aging->tiempo = data->tiempo;
+	data_aging->logger = data->logger;
+	
+	pthread_create(&thread_aging, NULL, (void*(*)(void*)) aging_thread, data_aging);
+
 	char buffer[64];
 	while(1) {
 		int bytes = read(fd_cliente, buffer, sizeof(buffer));
-
 		if(bytes == 0) {  //bytes = 0 --> cliente cerro conexion
 			pthread_mutex_lock(&mutex_queries);
 			list_remove_element(data->lista_query, (void*)(intptr_t)fd_cliente);
 			pthread_mutex_unlock(&mutex_queries);
+			pthread_detach(thread_aging);
 			log_info(logger, "Se desconecta un Query Control. se finaliza la Query %d con prioridad %d. Nivel de multiprocesamiento %d", solicitud->Id, solicitud->prioridad, list_size(data->lista_worker));
 			close(fd_cliente); //cierra el socket
 		} 
@@ -340,6 +376,7 @@ void* atender_query(t_attend_client_data* arg)
 		}
 	}
 	free(data);
+	free(data_aging); 
 	return NULL;
 }
 

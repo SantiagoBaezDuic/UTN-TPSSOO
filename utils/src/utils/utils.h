@@ -94,6 +94,7 @@ typedef struct
 	t_list* lista_tareas; 
 	t_list* lista_worker;
 	t_list* lista_query;
+	t_tarea* tarea;
 	int Id;
 	int workerId;
 	int tiempo; 
