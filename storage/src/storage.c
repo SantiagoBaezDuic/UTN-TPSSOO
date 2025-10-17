@@ -34,6 +34,9 @@ void* bitmap_mmap_ptr = NULL;
 size_t bitmap_bytes = 0;
 int bitmap_fd = -1;
 int codigo = 200;
+int codigo_success = 200;
+int codigo_error = 500;
+
 
 void crear_superblock();
 t_bitarray* crear_bitmap();
@@ -290,12 +293,55 @@ void crear_dir_files(){
 }
 
 void *atender_create(void *arg)
-{
+{   
 	t_attend_client_data *data = (t_attend_client_data *)arg;
 	int fd_cliente = data->socket_cliente;
 	t_log *logger = data->logger;
-    send(data->socket_cliente, &codigo, sizeof(int), 0);
-	return;
+
+    int nombre_len;
+    recv(fd_cliente, &nombre_len, sizeof(int), 0);//tamaño del nombre
+
+    char nombre_archivo[nombre_len + 1];
+    if (recv(fd_cliente, nombre_archivo, nombre_len, 0) <= 0) {
+        log_error(logger, "Error recibiendo nombre del archivo");
+        goto finalizar;
+    }
+    nombre_archivo[nombre_len] = '\0';
+
+    log_info(storage_logger, "CREATE solicitado para el archivo: %s", nombre_archivo);
+
+    crear_file(nombre_archivo);
+
+    send(data->socket_cliente, &codigo_success, sizeof(int), 0);
+    
+finalizar:
+    close(fd_cliente);
+    free(data);
+    return NULL;
+}
+
+void crear_file(const char *nombre_archivo)
+{
+    char path_base[512];
+    char path_metadata[512];
+
+    snprintf(path_base, sizeof(path_base), "%s/files/%s/BASE/logical_blocks", punto_montaje, nombre_archivo);
+    mkdir(path_base, 0755);
+
+    snprintf(path_metadata, sizeof(path_metadata), "%s/files/%s/BASE/metadata.config", punto_montaje, nombre_archivo);
+    int fd = open(path_metadata, O_CREAT | O_WRONLY | O_TRUNC, S_IRUSR | S_IWUSR);
+    if (fd == -1) {
+        log_error(storage_logger, "Error creando metadata de %s", nombre_archivo);
+        return;
+    }
+
+    char buffer[256];
+    int len = snprintf(buffer, sizeof(buffer),
+        "TAMAÑO=0\nESTADO=WORK_IN_PROGRESS\nBLOCKS=[]\n");
+    write(fd, buffer, len);
+    close(fd);
+
+    log_info(storage_logger, "Archivo %s creado correctamente en /files", nombre_archivo);
 }
 
 void *atender_truncate(void *arg)
