@@ -10,6 +10,7 @@
 #include <sys/socket.h>
 #include <commons/temporal.h>
 
+
 enum 
 {
 	QUERY_CONTROL = 0,
@@ -300,29 +301,45 @@ pthread_mutex_t mutex_tareas;
 pthread_mutex_t mutex_workers; 
 pthread_mutex_t mutex_queries; 
 
-void*aging_thread(t_attend_client_data* arg) {
-	t_attend_client_data *data = (t_attend_client_data *)arg;
-	t_temporal* cronometro = temporal_create();
-	int tiempo = temporal_gettime(cronometro);
-	while(1) {
-		tiempo = temporal_gettime(cronometro);
-		if(tiempo >= data->tiempo && data->tarea->prioridad > 0 && data->tiempo > 0) {
-			pthread_mutex_lock(&mutex_tareas);
-			arg->tarea->prioridad -= 1; // Decremento la prioridad de la tarea
-			pthread_mutex_unlock(&mutex_tareas);
-			temporal_destroy(cronometro); // Reinicio el cronómetro
-			cronometro = temporal_create();
-			tiempo = 0;
-			log_info(data->logger, "nueva prioridad tarea  %d es: %d", data->tarea->Id, data->tarea->prioridad);
-		} else if (data->tarea->prioridad == 0){
-			return NULL; // Si la prioridad ya es 0, salgo del hilo
-		} else if (data->tiempo == 0) {
-			return NULL; // Si el tiempo de aging es 0, no hay aging en realidad y estamos haciendo un algoritmo de prioridades sin aging
-		}
-	}
-	
-	return NULL;
+void* aging_thread(t_attend_client_data* arg) {
+    if (!arg) return NULL;
+	log_info(arg->logger, "Iniciando aging para la tarea %d con prioridad %d", arg->tarea->Id, arg->tarea->prioridad);
+
+    // Si no hay tarea o tiempo inválido salir
+    if (!arg->tarea || arg->tiempo <= 0) {
+		log_info(arg->logger, "tiempo de aging nulo, no se aplica aging a la tarea");
+        free(arg);
+        return NULL;
+    }
+
+    while (1) {
+        // Espera el intervalo de aging (si tiempo está en ms usar usleep)
+		int tiempo = arg->tiempo;
+        usleep(tiempo * 1000);
+
+        // Comprueba que la tarea siga existiendo antes de modificarla.
+        pthread_mutex_lock(&mutex_tareas);
+        if (arg->tarea == NULL) {
+            pthread_mutex_unlock(&mutex_tareas);
+            break;
+        }
+        // Si la tarea ya fue marcada como "asignada" por el planificador,
+        // el aging debe terminar. Para esto puede emplearse un campo en t_tarea
+        // (p.ej. tarea->estado) o detectar si la tarea fue removida de la lista.
+        // Aquí hacemos la reducción de prioridad solo si prioridad > 0.
+        if (arg->tarea->prioridad > 0) {
+            arg->tarea->prioridad -= 1;
+            log_info(arg->logger, "nueva prioridad tarea %d es: %d", arg->tarea->Id, arg->tarea->prioridad);
+            pthread_mutex_unlock(&mutex_tareas);
+        } else {
+            pthread_mutex_unlock(&mutex_tareas);
+            break;
+        }
+    }
+
+    return NULL;
 }
+
 
 void* atender_query(t_attend_client_data* arg)
 {
@@ -337,46 +354,83 @@ void* atender_query(t_attend_client_data* arg)
 	list_add_in_index(data->lista_query, 0, (void*)(intptr_t)fd_cliente); // Agrego el socket del query al inicio de la lista
 	pthread_cond_signal(&cond_tareas);
 	pthread_mutex_unlock(&mutex_tareas);
-
+	log_info(logger, "Se agrega la Query %d con prioridad %d a la lista de tareas. Nivel de multiprocesamiento %d", solicitud->Id, solicitud->prioridad, list_size(data->lista_worker));
 	// aging 
+	log_info(logger, "algoritmo usado: %s", data->algoritmo);
 
-	pthread_t thread_aging;
-	t_attend_client_data *data_aging = malloc(sizeof(t_attend_client_data));
-	data_aging->tarea = solicitud;
-	data_aging->tiempo = data->tiempo;
-	data_aging->logger = data->logger;
-	
-	pthread_create(&thread_aging, NULL, (void*(*)(void*)) aging_thread, data_aging);
+	if(!strcmp(data->algoritmo, "AGING")) {
+		log_info(logger, "Se inicia el aging para la Query %d con prioridad %d", solicitud->Id, solicitud->prioridad);
+		pthread_t thread_aging;
+		t_attend_client_data *data_aging = malloc(sizeof(t_attend_client_data));
+		data_aging->tarea = solicitud;
+		data_aging->tiempo = data->tiempo;
+		data_aging->logger = data->logger;
 
-	char buffer[64];
-	while(1) {
-		int bytes = read(fd_cliente, buffer, sizeof(buffer));
-		if(bytes == 0) {  //bytes = 0 --> cliente cerro conexion
-			pthread_mutex_lock(&mutex_queries);
-			list_remove_element(data->lista_query, (void*)(intptr_t)fd_cliente);
-			pthread_mutex_unlock(&mutex_queries);
-			pthread_detach(thread_aging);
-			log_info(logger, "Se desconecta un Query Control. se finaliza la Query %d con prioridad %d. Nivel de multiprocesamiento %d", solicitud->Id, solicitud->prioridad, list_size(data->lista_worker));
-			close(fd_cliente); //cierra el socket
-		} 
-		else
-		if(bytes < 0) {  //bytes < 0 --> hubo un error
-			if(errno == EAGAIN  ||  errno == EWOULDBLOCK)  //Si el error es EAGAIN o EWOULDBLOCK, el socket esta en modo no bloqueante --> no hay datos
-			continue;
+		pthread_create(&thread_aging, NULL, (void*(*)(void*))aging_thread, data_aging);
+
+		char buffer[64];
+		while(1) {
+			int bytes = read(fd_cliente, buffer, sizeof(buffer));
+			if(bytes == 0) {  //bytes = 0 --> cliente cerro conexion
+				pthread_mutex_lock(&mutex_queries);
+				list_remove_element(data->lista_query, (void*)(intptr_t)fd_cliente);
+				pthread_mutex_unlock(&mutex_queries);
+				pthread_detach(thread_aging);
+				log_info(logger, "Se desconecta un Query Control. se finaliza la Query %d con prioridad %d. Nivel de multiprocesamiento %d", solicitud->Id, solicitud->prioridad, list_size(data->lista_worker));
+				close(fd_cliente); //cierra el socket
+			} 
+			else
+			if(bytes < 0) {  //bytes < 0 --> hubo un error
+				if(errno == EAGAIN  ||  errno == EWOULDBLOCK)  //Si el error es EAGAIN o EWOULDBLOCK, el socket esta en modo no bloqueante --> no hay datos
+				continue;
+			}
+			else {
+				pthread_mutex_lock(&mutex_queries);
+				list_remove_element(data->lista_worker, (void*)(intptr_t)fd_cliente);
+				pthread_mutex_unlock(&mutex_queries);
+
+				log_error(logger, "Error al leer al query");
+				close(fd_cliente);
+
+				break;
+			}
 		}
-		else {
-			pthread_mutex_lock(&mutex_queries);
-			list_remove_element(data->lista_worker, (void*)(intptr_t)fd_cliente);
-			pthread_mutex_unlock(&mutex_queries);
+		
 
-			log_error(logger, "Error al leer al query");
-			close(fd_cliente);
+	} else {
+		log_info(logger, "No se aplica aging (algoritmo='%s')", data->algoritmo);
+		char buffer[64];
+		while(1) {
+			int bytes = read(fd_cliente, buffer, sizeof(buffer));
+			if(bytes == 0) {  //bytes = 0 --> cliente cerro conexion
+				pthread_mutex_lock(&mutex_queries);
+				list_remove_element(data->lista_query, (void*)(intptr_t)fd_cliente);
+				pthread_mutex_unlock(&mutex_queries);
+				log_info(logger, "Se desconecta un Query Control. se finaliza la Query %d con prioridad %d. Nivel de multiprocesamiento %d", solicitud->Id, solicitud->prioridad, list_size(data->lista_worker));
+				close(fd_cliente); //cierra el socket
+			} 
+			else
+			if(bytes < 0) {  //bytes < 0 --> hubo un error
+				if(errno == EAGAIN  ||  errno == EWOULDBLOCK)  //Si el error es EAGAIN o EWOULDBLOCK, el socket esta en modo no bloqueante --> no hay datos
+				continue;
+			}
+			else {
+				pthread_mutex_lock(&mutex_queries);
+				list_remove_element(data->lista_worker, (void*)(intptr_t)fd_cliente);
+				pthread_mutex_unlock(&mutex_queries);
 
-			break;
+				log_error(logger, "Error al leer al query");
+				close(fd_cliente);
+
+				break;
+			}
 		}
+		
 	}
+
 	free(data);
-	free(data_aging); 
+
+	
 	return NULL;
 }
 

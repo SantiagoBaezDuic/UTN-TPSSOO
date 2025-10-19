@@ -67,6 +67,7 @@ int main(int argc, char *argv[])
 		queryId++;
 		thread_data->workerId = workerId;
 		workerId++;
+		thread_data->algoritmo = algoritmo; 
 		int cod_op;
 		int bytes_recibidos = recv(thread_data->socket_cliente, &cod_op, sizeof(int), 0);
 
