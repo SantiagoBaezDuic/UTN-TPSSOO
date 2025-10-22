@@ -7,6 +7,8 @@
 #include <commons/bitarray.h>
 #include <sys/mman.h>
 #include <strings.h>
+#include <dirent.h>     // para DIR, opendir(), readdir(), closedir()
+#include <stdbool.h>    // para usar bool, true, false
 
 t_config *storage_config = NULL;
 
@@ -292,25 +294,30 @@ void crear_dir_files(){
     }
 }
 
-void *atender_create(void *arg)
+/*void *atender_create(void *arg)
 {   
 	t_attend_client_data *data = (t_attend_client_data *)arg;
 	int fd_cliente = data->socket_cliente;
 	t_log *logger = data->logger;
 
-    int nombre_len;
-    recv(fd_cliente, &nombre_len, sizeof(int), 0);//tamaño del nombre
+    char nombre[128];
+    char tag[128];
+    //int nombre_len;
+    
+    recv(fd_cliente, nombre, sizeof(nombre), 0);
+    recv(fd_cliente, tag, sizeof(tag), 0);
 
-    char nombre_archivo[nombre_len + 1];
-    if (recv(fd_cliente, nombre_archivo, nombre_len, 0) <= 0) {
-        log_error(logger, "Error recibiendo nombre del archivo");
-        goto finalizar;
-    }
-    nombre_archivo[nombre_len] = '\0';
 
-    log_info(storage_logger, "CREATE solicitado para el archivo: %s", nombre_archivo);
+    //char nombre_archivo[nombre_len + 1];
+    //if (recv(fd_cliente, nombre_archivo, nombre_len, 0) <= 0) {
+    //    log_error(logger, "Error recibiendo nombre del archivo");
+    //    goto finalizar;
+    //}
+    //nombre_archivo[nombre_len] = '\0';
 
-    crear_file(nombre_archivo);
+    log_info(storage_logger, "CREATE solicitado para el archivo: %s", nombre);
+
+    crear_file(nombre, tag);
 
     send(data->socket_cliente, &codigo_success, sizeof(int), 0);
     
@@ -318,40 +325,216 @@ finalizar:
     close(fd_cliente);
     free(data);
     return NULL;
+}*/
+
+void *atender_create(void *arg)
+{
+    t_attend_client_data_storage *data = (t_attend_client_data_storage *)arg;
+    int fd_cliente = data->socket_cliente;
+    t_log *logger = data->logger;
+
+    log_info(logger, "CREATE recibido");
+
+    int len_nombre, len_tag;
+    char nombre[256];
+    char tag[256];
+
+    // Recibo longitud y nombre
+    recv(fd_cliente, &len_nombre, sizeof(int), MSG_WAITALL);
+    if (len_nombre > sizeof(nombre)) len_nombre = sizeof(nombre);
+    recv(fd_cliente, nombre, len_nombre, MSG_WAITALL);
+
+    // Recibo longitud y tag
+    recv(fd_cliente, &len_tag, sizeof(int), MSG_WAITALL);
+    if (len_tag > sizeof(tag)) len_tag = sizeof(tag);
+    recv(fd_cliente, tag, len_tag, MSG_WAITALL);
+
+    log_info(logger, "CREATE solicitado para el archivo: %s, tag: %s", nombre, tag);
+
+    crear_file(nombre, tag);
+
+    int codigo_ok = 200;
+    send(fd_cliente, &codigo_ok, sizeof(int), 0);
+
+    close(fd_cliente);
+    free(data);
+    return NULL;
 }
 
-void crear_file(const char *nombre_archivo)
-{
-    char path_base[512];
-    char path_metadata[512];
 
-    snprintf(path_base, sizeof(path_base), "%s/files/%s/BASE/logical_blocks", punto_montaje, nombre_archivo);
+void crear_file(const char *nombre_archivo, const char* tag_inicial)
+{
+    if (!punto_montaje || !nombre_archivo || !tag_inicial) {
+        log_error(storage_logger, "crear_file() recibió punteros nulos");
+        return;
+    }
+
+    log_info(storage_logger, "DEBUG: punto_montaje = %s", punto_montaje);
+
+    char dir_file[512];
+    snprintf(dir_file, sizeof(dir_file), "%s/files/%s", punto_montaje, nombre_archivo);
+    mkdir(dir_file, 0755);
+
+    char path_base[512];
+    snprintf(path_base, sizeof(path_base), "%s/%s", dir_file, tag_inicial);
     mkdir(path_base, 0755);
 
-    snprintf(path_metadata, sizeof(path_metadata), "%s/files/%s/BASE/metadata.config", punto_montaje, nombre_archivo);
+    char logical_path[512];
+    snprintf(logical_path, sizeof(logical_path), "%s/logical_blocks", path_base);
+    mkdir(logical_path, 0755);
+
+    // Metadata dentro del path del archivo
+    char path_metadata[512];
+    snprintf(path_metadata, sizeof(path_metadata), "%s/metadata.config", path_base);
+
     int fd = open(path_metadata, O_CREAT | O_WRONLY | O_TRUNC, S_IRUSR | S_IWUSR);
     if (fd == -1) {
-        log_error(storage_logger, "Error creando metadata de %s", nombre_archivo);
+        log_error(storage_logger, "Error creando metadata de %s/%s", nombre_archivo, tag_inicial);
         return;
     }
 
     char buffer[256];
     int len = snprintf(buffer, sizeof(buffer),
-        "TAMAÑO=0\nESTADO=WORK_IN_PROGRESS\nBLOCKS=[]\n");
-    write(fd, buffer, len);
+                       "TAMAÑO=0\nESTADO=WORK_IN_PROGRESS\nBLOCKS=[]\n");
+
+    if (write(fd, buffer, len) != len) {
+        log_error(storage_logger, "Error escribiendo metadata de %s/%s", nombre_archivo, tag_inicial);
+        close(fd);
+        return;
+    }
+
+    fsync(fd);
     close(fd);
 
-    log_info(storage_logger, "Archivo %s creado correctamente en /files", nombre_archivo);
+    log_info(storage_logger, "Archivo %s/%s creado correctamente", nombre_archivo, tag_inicial);
 }
 
 void *atender_truncate(void *arg)
 {
-	t_attend_client_data *data = (t_attend_client_data *)arg;
-	int fd_cliente = data->socket_cliente;
-	t_log *logger = data->logger;
-    send(data->socket_cliente, &codigo, sizeof(int), 0);
-	return;
+    t_attend_client_data *data = (t_attend_client_data *)arg;
+    int fd_cliente = data->socket_cliente;
+    t_log *logger = data->logger;
+
+    int nombre_len;
+    recv(fd_cliente, &nombre_len, sizeof(int), 0);
+
+    char nombre_archivo[nombre_len + 1];
+    recv(fd_cliente, nombre_archivo, nombre_len, 0);
+    nombre_archivo[nombre_len] = '\0';
+
+    int tag_len;
+    recv(fd_cliente, &tag_len, sizeof(int), 0);
+
+    char tag[tag_len + 1];
+    recv(fd_cliente, tag, tag_len, 0);
+    tag[tag_len] = '\0';
+
+    int nuevo_tamano;
+    recv(fd_cliente, &nuevo_tamano, sizeof(int), 0);
+
+    log_info(logger, "TRUNCATE solicitado para %s:%s con nuevo tamaño %d", nombre_archivo, tag, nuevo_tamano);
+    // Ruta al metadata del archivo
+    char path_metadata[512];
+    snprintf(path_metadata, sizeof(path_metadata),"%s/files/%s/%s/BASE/metadata.config",punto_montaje, nombre_archivo, tag);
+
+    t_config *metadata = config_create(path_metadata);
+    if (!metadata) {
+        log_error(logger, "No se pudo abrir metadata.config para %s", nombre_archivo);
+        send(fd_cliente, &codigo_error, sizeof(int), 0);
+        goto finalizar;
+    }
+
+    int tamano_actual = config_get_int_value(metadata, "TAMAÑO");
+    char **bloques = config_get_array_value(metadata, "BLOCKS");
+
+    int bloques_actuales = 0;
+    while (bloques && bloques[bloques_actuales]) bloques_actuales++;
+
+    int bloques_nuevos = (nuevo_tamano + TAMANIO_BLOQUE - 1) / TAMANIO_BLOQUE;
+    log_info(logger, "Bloques actuales: %d | Nuevos: %d", bloques_actuales, bloques_nuevos);
+
+    // Crear nuevos bloques lógicos si crece
+    if (bloques_nuevos > bloques_actuales) {
+        for (int i = bloques_actuales; i < bloques_nuevos; i++) {
+            char path_logical[512];
+            snprintf(path_logical, sizeof(path_logical),
+                     "%s/files/%s/BASE/logical_blocks/%06d.dat", punto_montaje, nombre_archivo, i);
+
+            char path_block0[512];
+            snprintf(path_block0, sizeof(path_block0),
+                     "%s/physical_blocks/block%04d.dat", punto_montaje, 0);
+
+            if (link(path_block0, path_logical) == 0) {
+                log_info(logger, "Hard link creado: %s -> block0000.dat", path_logical);
+            } else {
+                log_error(logger, "Error creando hard link para bloque lógico %d", i);
+            }
+        }
+    }
+
+    else if (bloques_nuevos < bloques_actuales) {
+        for (int i = bloques_actuales - 1; i >= bloques_nuevos; i--) {
+            int bloque_fisico = atoi(bloques[i]);
+
+            char path_logical[512];
+            snprintf(path_logical, sizeof(path_logical),
+                     "%s/files/%s/BASE/logical_blocks/%06d.dat", punto_montaje, nombre_archivo, i);
+            unlink(path_logical);
+            log_info(logger, "Bloque lógico eliminado: %s", path_logical);
+
+            // Verifico si el bloque físico sigue referenciado
+            bool sigue_usado = false;
+
+            DIR *dir_files = opendir(strcat(strdup(punto_montaje), "/files"));
+            if (dir_files) {
+                struct dirent *entry;
+                while ((entry = readdir(dir_files)) != NULL) {
+                    if (entry->d_name[0] == '.') continue;
+                    char otro_meta[512];
+                    snprintf(otro_meta, sizeof(otro_meta), "%s/files/%s/BASE/metadata.config", punto_montaje, entry->d_name);
+                    t_config *meta_otro = config_create(otro_meta);
+                    if (!meta_otro) continue;
+                    char **bloques_otro = config_get_array_value(meta_otro, "BLOCKS");
+                    for (int j = 0; bloques_otro && bloques_otro[j]; j++) {
+                        if (atoi(bloques_otro[j]) == bloque_fisico) {
+                            sigue_usado = true;
+                            break;
+                        }
+                    }
+                    config_destroy(meta_otro);
+                    if (sigue_usado) break;
+                }
+                closedir(dir_files);
+            }
+
+            if (!sigue_usado && bloque_fisico != 0) {
+                bitarray_clean_bit(bitmap, bloque_fisico);
+                msync(bitmap_mmap_ptr, bitmap_bytes, MS_SYNC);
+                log_info(logger, "Bloque físico %d liberado en el bitmap", bloque_fisico);
+            }
+        }
+    }
+
+    // Reescribo metadata actualizada
+    int fd = open(path_metadata, O_WRONLY | O_TRUNC);
+    if (fd != -1) {
+        dprintf(fd, "TAMAÑO=%d\nESTADO=WORK_IN_PROGRESS\nBLOCKS=[", nuevo_tamano);
+        for (int i = 0; i < bloques_nuevos; i++) {
+            dprintf(fd, "%d%s", 0, (i < bloques_nuevos - 1) ? "," : "");
+        }
+        dprintf(fd, "]\n");
+        close(fd);
+    }
+
+    config_destroy(metadata);
+    send(fd_cliente, &codigo_success, sizeof(int), 0);
+
+finalizar:
+    close(fd_cliente);
+    free(data);
+    return NULL;
 }
+
 
 void *atender_write(void *arg)
 {
