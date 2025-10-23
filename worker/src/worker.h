@@ -24,6 +24,29 @@ enum
     END = 28
 }; //Arranco en 20 para no pisar el enum de handshakes (utils.c)
 
+#include <pthread.h>
+#include <stdbool.h>
+
+// ← NUEVA estructura para contexto de ejecución
+typedef struct {
+    pthread_mutex_t mutex;
+    bool ejecutando;
+    int program_counter;
+    t_tarea *tarea_actual;
+    int conexion_master;
+    int conexion_storage;
+    FILE *archivo_actual;
+} t_contexto_ejecucion;
+
+// ← NUEVAS funciones
+void inicializar_contexto(int conexion_master, int conexion_storage);
+void destruir_contexto(void);
+bool debe_continuar_ejecutando(void);
+void solicitar_desalojo(void);
+void enviar_respuesta_desalojo(void);
+void *hilo_escucha_master(void *arg);
+void *hilo_ejecutor(void *arg);
+
 int handle_create(char **tokens, int conexion_storage, t_log *worker_logger);
 int handle_truncate(char **tokens, int conexion_storage, t_log *worker_logger);
 int handle_write(char **tokens, int conexion_storage, t_log *worker_logger);

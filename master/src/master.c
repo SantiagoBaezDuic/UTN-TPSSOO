@@ -28,7 +28,7 @@ int main(int argc, char *argv[])
 	workers = list_create();
 	int tiempo_aging = config_get_int_value(config, "TIEMPO_AGING");
 
-	master = iniciar_servidor(NULL); 
+	master = iniciar_servidor(NULL);
 	pthread_t thread;
 	pthread_t thread_planificador;
 	t_attend_client_data *thread_data = malloc(sizeof(t_attend_client_data));
@@ -42,14 +42,14 @@ int main(int argc, char *argv[])
 	planificador_data->lista_worker = workers;
 	planificador_data->tiempo = tiempo_aging;
 	pthread_create(&thread_planificador,
+
+	pthread_create(&thread_planificador,
 				   NULL,
 				   (void *)planificador,
 				   planificador_data);
-
 	
 	while (1)
 	{
-		
 		thread_data->socket_cliente = accept(master, NULL, NULL);
 
 		if (thread_data->socket_cliente == -1)
