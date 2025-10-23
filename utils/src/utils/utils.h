@@ -22,6 +22,8 @@ typedef enum
 	PAQUETE,
 	TAM_BLOQUE,
 	DESALOJO,
+	RESPUESTA_DESALOJO,
+	TAREA,
 } op_code;
 
 typedef struct
@@ -40,13 +42,14 @@ typedef struct {
 	int prioridad;
 	int fd_socket;
 	char* file_path;
-	int Id; // Identificador único de la tarea
-	int PC; // Program Counter (opcional, puede ser útil para seguimiento)
+	int Id;
+	int PC;
 } t_tarea;
 
 typedef struct {
     int fd_socket;
     bool disponible;
+	int tarea_id_ejecutando;
 } t_worker;
 
 t_log *iniciar_logger(void);
@@ -135,4 +138,7 @@ int enviar_tarea(int socket_fd, t_tarea* tarea);
 t_tarea* recibir_tarea(int socket_fd);
 void liberar_tarea(t_tarea* tarea);
 
-void* planificador(void* arg); 
+void* planificador(void* arg);
+
+int enviar_desalojo(int socket_worker);
+t_tarea* recibir_respuesta_desalojo(int socket_worker);
