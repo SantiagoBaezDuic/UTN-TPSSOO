@@ -358,13 +358,12 @@ void *atender_query(t_attend_client_data *arg)
 	solicitud->PC = 0; // Inicializo el PC en 0
 	log_info(logger, "Se conecta un Query Control para Ejecutar la Query %s con prioridad %d id asignado %d nivel de multiprocesamiento %d", solicitud->file_path, solicitud->prioridad, solicitud->Id, list_size(data->lista_worker));
 	pthread_mutex_lock(&mutex_tareas);
-	list_add_in_index(data->lista_tareas, 0, solicitud);				   // Agrego la tarea al inicio de la lista
-	list_add_in_index(data->lista_query, 0, (void *)(intptr_t)fd_cliente); // Agrego el socket del query al inicio de la lista
+	list_add_in_index(arg->lista_tareas, 0, solicitud);				   // Agrego la tarea al inicio de la lista
+	list_add_in_index(arg->lista_query, 0, (void *)(intptr_t)fd_cliente); // Agrego el socket del query al inicio de la lista
 	pthread_cond_signal(&cond_tareas);
 	pthread_mutex_unlock(&mutex_tareas);
 	log_info(logger, "Se agrega la Query %d con prioridad %d a la lista de tareas. Nivel de multiprocesamiento %d", solicitud->Id, solicitud->prioridad, list_size(data->lista_worker));
 	// aging
-	log_info(logger, "algoritmo usado: %s", data->algoritmo);
 
 	if (!strcmp(data->algoritmo, "AGING"))
 	{
@@ -384,7 +383,7 @@ void *atender_query(t_attend_client_data *arg)
 			if (bytes == 0)
 			{ // bytes = 0 --> cliente cerro conexion
 				pthread_mutex_lock(&mutex_queries);
-				list_remove_element(data->lista_query, (void *)(intptr_t)fd_cliente);
+				list_remove_element(arg->lista_query, (void *)(intptr_t)fd_cliente);
 				pthread_mutex_unlock(&mutex_queries);
 				pthread_detach(thread_aging);
 				log_info(logger, "Se desconecta un Query Control. se finaliza la Query %d con prioridad %d. Nivel de multiprocesamiento %d", solicitud->Id, solicitud->prioridad, list_size(data->lista_worker));
@@ -398,7 +397,7 @@ void *atender_query(t_attend_client_data *arg)
 			else
 			{
 				pthread_mutex_lock(&mutex_queries);
-				list_remove_element(data->lista_worker, (void *)(intptr_t)fd_cliente);
+				list_remove_element(arg->lista_worker, (void *)(intptr_t)fd_cliente);
 				pthread_mutex_unlock(&mutex_queries);
 
 				log_error(logger, "Error al leer al query");
@@ -410,7 +409,6 @@ void *atender_query(t_attend_client_data *arg)
 	}
 	else
 	{
-		log_info(logger, "No se aplica aging (algoritmo='%s')", data->algoritmo);
 		char buffer[64];
 		while (1)
 		{
@@ -418,7 +416,7 @@ void *atender_query(t_attend_client_data *arg)
 			if (bytes == 0)
 			{ // bytes = 0 --> cliente cerro conexion
 				pthread_mutex_lock(&mutex_queries);
-				list_remove_element(data->lista_query, (void *)(intptr_t)fd_cliente);
+				list_remove_element(arg->lista_query, (void *)(intptr_t)fd_cliente);
 				pthread_mutex_unlock(&mutex_queries);
 				log_info(logger, "Se desconecta un Query Control. se finaliza la Query %d con prioridad %d. Nivel de multiprocesamiento %d", solicitud->Id, solicitud->prioridad, list_size(data->lista_worker));
 				close(fd_cliente); // cierra el socket
@@ -431,7 +429,7 @@ void *atender_query(t_attend_client_data *arg)
 			else
 			{
 				pthread_mutex_lock(&mutex_queries);
-				list_remove_element(data->lista_worker, (void *)(intptr_t)fd_cliente);
+				list_remove_element(arg->lista_worker, (void *)(intptr_t)fd_cliente);
 				pthread_mutex_unlock(&mutex_queries);
 
 				log_error(logger, "Error al leer al query");
@@ -452,7 +450,7 @@ void *atender_worker(t_attend_client_data *arg)
 	t_log *logger = data->logger;
 	// t_tarea* tarea = algoritmo_fifo();  //pido tarea fifo
 	pthread_mutex_lock(&mutex_workers);
-	list_add(data->lista_worker, (void *)(intptr_t)fd_cliente);
+	list_add(arg->lista_worker, (void *)(intptr_t)fd_cliente);
 	pthread_mutex_unlock(&mutex_workers);
 
 	pthread_cond_signal(&cond_tareas);
@@ -467,7 +465,7 @@ void *atender_worker(t_attend_client_data *arg)
 		if (bytes == 0)
 		{ // bytes = 0 --> cliente cerro conexion
 			pthread_mutex_lock(&mutex_workers);
-			list_remove_element(data->lista_worker, (void *)(intptr_t)fd_cliente);
+			list_remove_element(arg->lista_worker, (void *)(intptr_t)fd_cliente);
 			pthread_mutex_unlock(&mutex_workers);
 			log_info(logger, "Se desconecta el worker %d - se finaliza la Query id (falta decir que query tiene asignada), cantidad total de Workers %d", arg->workerId, list_size(data->lista_worker));
 			close(fd_cliente); // cierra el socket
@@ -480,7 +478,7 @@ void *atender_worker(t_attend_client_data *arg)
 		else
 		{
 			pthread_mutex_lock(&mutex_workers);
-			list_remove_element(data->lista_worker, (void *)(intptr_t)fd_cliente);
+			list_remove_element(arg->lista_worker, (void *)(intptr_t)fd_cliente);
 			pthread_mutex_unlock(&mutex_workers);
 
 			log_error(logger, "Error al leer al worker");
@@ -815,15 +813,15 @@ void *planificador(void *arg)
 
 		if (strcmp(data->algoritmo, "FIFO") == 0)
 		{
-			algoritmo_fifo(data);
+			algoritmo_fifo((t_attend_client_data *)arg);
 		}
 		else if (strcmp(data->algoritmo, "AGING") == 0)
 		{
-			algoritmo_aging(data);
+			algoritmo_aging((t_attend_client_data *)arg);
 		}
 		else
 		{
-			algoritmo_fifo(data);
+			algoritmo_fifo((t_attend_client_data *)arg);
 		}
 	}
 
@@ -850,12 +848,6 @@ void liberar_tarea(t_tarea *tarea)
 int enviar_tarea(int socket_worker, t_tarea *tarea)
 {
     int ret;
-
-    // ← NUEVO: Enviar código de operación primero
-    int cod_op = TAREA;
-    ret = send(socket_worker, &cod_op, sizeof(int), 0);
-    if (ret <= 0)
-        return -1;
 
     ret = send(socket_worker, &(tarea->prioridad), sizeof(int), 0);
     if (ret <= 0)

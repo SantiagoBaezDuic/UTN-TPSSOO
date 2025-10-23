@@ -41,15 +41,15 @@ int main(int argc, char *argv[])
 	planificador_data->lista_query = querys;
 	planificador_data->lista_worker = workers;
 	planificador_data->tiempo = tiempo_aging;
-
+	pthread_create(&thread_planificador,
+				   NULL,
+				   (void *)planificador,
+				   planificador_data);
 
 	
 	while (1)
 	{
-		pthread_create(&thread_planificador,
-				   NULL,
-				   (void *)planificador,
-				   planificador_data);
+		
 		thread_data->socket_cliente = accept(master, NULL, NULL);
 
 		if (thread_data->socket_cliente == -1)
