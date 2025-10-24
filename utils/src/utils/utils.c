@@ -303,193 +303,177 @@ pthread_mutex_t mutex_queries = PTHREAD_MUTEX_INITIALIZER;
 
 void *aging_thread(t_attend_client_data *arg)
 {
-	if (!arg)
-		return NULL;
-	log_info(arg->logger, "Iniciando aging para la tarea %d con prioridad %d", arg->tarea->Id, arg->tarea->prioridad);
+    if (!arg)
+        return NULL;
+    
+    log_info(arg->logger, "Iniciando aging para la tarea %d con prioridad %d", arg->tarea->Id, arg->tarea->prioridad);
 
-	// Si no hay tarea o tiempo inválido salir
-	if (!arg->tarea || arg->tiempo <= 0)
-	{
-		log_info(arg->logger, "tiempo de aging nulo, no se aplica aging a la tarea");
-		free(arg);
-		return NULL;
-	}
+    if (!arg->tarea || arg->tiempo <= 0)
+    {
+        log_info(arg->logger, "tiempo de aging nulo, no se aplica aging a la tarea");
+        free(arg);
+        return NULL;
+    }
 
-	while (1)
-	{
-		// Espera el intervalo de aging (si tiempo está en ms usar usleep)
-		int tiempo = arg->tiempo;
-		usleep(tiempo * 1000);
+    while (1)
+    {
+        usleep(arg->tiempo * 1000);
 
-		// Comprueba que la tarea siga existiendo antes de modificarla.
-		pthread_mutex_lock(&mutex_tareas);
-		if (arg->tarea == NULL)
-		{
-			pthread_mutex_unlock(&mutex_tareas);
-			break;
-		}
-		// Si la tarea ya fue marcada como "asignada" por el planificador,
-		// el aging debe terminar. Para esto puede emplearse un campo en t_tarea
-		// (p.ej. tarea->estado) o detectar si la tarea fue removida de la lista.
-		// Aquí hacemos la reducción de prioridad solo si prioridad > 0.
-		if (arg->tarea->prioridad > 0)
-		{
-			arg->tarea->prioridad -= 1;
-			log_info(arg->logger, "nueva prioridad tarea %d es: %d", arg->tarea->Id, arg->tarea->prioridad);
-			pthread_mutex_unlock(&mutex_tareas);
-		}
-		else
-		{
-			pthread_mutex_unlock(&mutex_tareas);
-			break;
-		}
-	}
+        pthread_mutex_lock(&mutex_tareas);
+        
+        // Verificar si la tarea sigue en la lista de tareas pendientes
+        bool tarea_encontrada = false;
+        for (int i = 0; i < list_size(arg->lista_tareas); i++)
+        {
+            t_tarea *t = list_get(arg->lista_tareas, i);
+            if (t && t->Id == arg->tarea->Id)
+            {
+                tarea_encontrada = true;
+                break;
+            }
+        }
+        
+        // Si la tarea ya no está en la lista, fue asignada a un worker
+        if (!tarea_encontrada)
+        {
+            pthread_mutex_unlock(&mutex_tareas);
+            log_info(arg->logger, "Aging terminado: tarea %d fue asignada a un worker", arg->tarea->Id);
+            free(arg);
+            return NULL;
+        }
+        
+        // Reducir prioridad solo si es > 0
+        if (arg->tarea->prioridad > 0)
+        {
+            arg->tarea->prioridad -= 1;
+            log_info(arg->logger, "nueva prioridad tarea %d es: %d", arg->tarea->Id, arg->tarea->prioridad);
+        }
+        
+        pthread_mutex_unlock(&mutex_tareas);
+        
+        // Si llegó a prioridad 0, terminar
+        if (arg->tarea->prioridad == 0)
+        {
+            log_info(arg->logger, "Aging terminado: tarea %d alcanzó prioridad 0", arg->tarea->Id);
+            free(arg);
+            return NULL;
+        }
+    }
 
-	return NULL;
+    return NULL;
 }
 
 void *atender_query(t_attend_client_data *arg)
 {
-	t_attend_client_data *data = (t_attend_client_data *)arg;
-	int fd_cliente = data->socket_cliente;
-	t_log *logger = data->logger;
-	t_tarea *solicitud = recibir_tarea(fd_cliente);
-	solicitud->Id = arg->Id;
-	solicitud->PC = 0; // Inicializo el PC en 0
-	log_info(logger, "Se conecta un Query Control para Ejecutar la Query %s con prioridad %d id asignado %d nivel de multiprocesamiento %d", solicitud->file_path, solicitud->prioridad, solicitud->Id, list_size(data->lista_worker));
-	pthread_mutex_lock(&mutex_tareas);
-	list_add_in_index(arg->lista_tareas, 0, solicitud);				   // Agrego la tarea al inicio de la lista
-	list_add_in_index(arg->lista_query, 0, (void *)(intptr_t)fd_cliente); // Agrego el socket del query al inicio de la lista
-	pthread_cond_signal(&cond_tareas);
-	pthread_mutex_unlock(&mutex_tareas);
-	log_info(logger, "Se agrega la Query %d con prioridad %d a la lista de tareas. Nivel de multiprocesamiento %d", solicitud->Id, solicitud->prioridad, list_size(data->lista_worker));
-	// aging
+    t_attend_client_data *data = (t_attend_client_data *)arg;
+    int fd_cliente = data->socket_cliente;
+    t_log *logger = data->logger;
+    
+    t_tarea *solicitud = recibir_query_request(fd_cliente);
+    
+    if (solicitud == NULL)
+    {
+        log_error(logger, "Error al recibir solicitud del query control");
+        close(fd_cliente);
+        free(data);
+        return NULL;
+    }
+    
+    solicitud->Id = arg->Id;
+    solicitud->PC = 0;
+    solicitud->fd_socket = fd_cliente;
+    
+    log_info(logger, "Se conecta un Query Control para Ejecutar la Query %s con prioridad %d id asignado %d nivel de multiprocesamiento %d", 
+             solicitud->file_path, solicitud->prioridad, solicitud->Id, list_size(data->lista_worker));
+    
+    pthread_mutex_lock(&mutex_tareas);
+    list_add_in_index(data->lista_tareas, 0, solicitud);
+    list_add_in_index(data->lista_query, 0, (void *)(intptr_t)fd_cliente);
+    pthread_cond_signal(&cond_tareas);
+    pthread_mutex_unlock(&mutex_tareas);
+    
+    log_info(logger, "Se agrega la Query %d con prioridad %d a la lista de tareas. Nivel de multiprocesamiento %d", 
+             solicitud->Id, solicitud->prioridad, list_size(data->lista_worker));
+    
+    if (!strcmp(data->algoritmo, "AGING"))
+    {
+        log_info(logger, "Se inicia el aging para la Query %d con prioridad %d", solicitud->Id, solicitud->prioridad);
+        t_attend_client_data *data_aging = malloc(sizeof(t_attend_client_data));
+        data_aging->tarea = solicitud;
+        data_aging->tiempo = data->tiempo;
+        data_aging->logger = data->logger;
+        data_aging->lista_tareas = data->lista_tareas;
+        data_aging->Id = solicitud->Id;
 
-	if (!strcmp(data->algoritmo, "AGING"))
-	{
-		log_info(logger, "Se inicia el aging para la Query %d con prioridad %d", solicitud->Id, solicitud->prioridad);
-		pthread_t thread_aging;
-		t_attend_client_data *data_aging = malloc(sizeof(t_attend_client_data));
-		data_aging->tarea = solicitud;
-		data_aging->tiempo = data->tiempo;
-		data_aging->logger = data->logger;
-
-		pthread_create(&thread_aging, NULL, (void *(*)(void *))aging_thread, data_aging);
-
-		char buffer[64];
-		while (1)
-		{
-			int bytes = read(fd_cliente, buffer, sizeof(buffer));
-			if (bytes == 0)
-			{ // bytes = 0 --> cliente cerro conexion
-				pthread_mutex_lock(&mutex_queries);
-				list_remove_element(arg->lista_query, (void *)(intptr_t)fd_cliente);
-				pthread_mutex_unlock(&mutex_queries);
-				pthread_detach(thread_aging);
-				log_info(logger, "Se desconecta un Query Control. se finaliza la Query %d con prioridad %d. Nivel de multiprocesamiento %d", solicitud->Id, solicitud->prioridad, list_size(data->lista_worker));
-				close(fd_cliente); // cierra el socket
-			}
-			else if (bytes < 0)
-			{												 // bytes < 0 --> hubo un error
-				if (errno == EAGAIN || errno == EWOULDBLOCK) // Si el error es EAGAIN o EWOULDBLOCK, el socket esta en modo no bloqueante --> no hay datos
-					continue;
-			}
-			else
-			{
-				pthread_mutex_lock(&mutex_queries);
-				list_remove_element(arg->lista_worker, (void *)(intptr_t)fd_cliente);
-				pthread_mutex_unlock(&mutex_queries);
-
-				log_error(logger, "Error al leer al query");
-				close(fd_cliente);
-
-				break;
-			}
-		}
-	}
-	else
-	{
-		char buffer[64];
-		while (1)
-		{
-			int bytes = read(fd_cliente, buffer, sizeof(buffer));
-			if (bytes == 0)
-			{ // bytes = 0 --> cliente cerro conexion
-				pthread_mutex_lock(&mutex_queries);
-				list_remove_element(arg->lista_query, (void *)(intptr_t)fd_cliente);
-				pthread_mutex_unlock(&mutex_queries);
-				log_info(logger, "Se desconecta un Query Control. se finaliza la Query %d con prioridad %d. Nivel de multiprocesamiento %d", solicitud->Id, solicitud->prioridad, list_size(data->lista_worker));
-				close(fd_cliente); // cierra el socket
-			}
-			else if (bytes < 0)
-			{												 // bytes < 0 --> hubo un error
-				if (errno == EAGAIN || errno == EWOULDBLOCK) // Si el error es EAGAIN o EWOULDBLOCK, el socket esta en modo no bloqueante --> no hay datos
-					continue;
-			}
-			else
-			{
-				pthread_mutex_lock(&mutex_queries);
-				list_remove_element(arg->lista_worker, (void *)(intptr_t)fd_cliente);
-				pthread_mutex_unlock(&mutex_queries);
-
-				log_error(logger, "Error al leer al query");
-				close(fd_cliente);
-
-				break;
-			}
-		}
-	}
-
-	return NULL;
+        pthread_t thread_aging;
+        pthread_create(&thread_aging, NULL, (void *(*)(void *))aging_thread, data_aging);
+        pthread_detach(thread_aging);
+    }
+    
+    // ✅ SIMPLIFICAR: Solo esperar a que se cierre el socket
+    // El socket será cerrado por recibir_resultado cuando envíe la respuesta
+    
+    // Usar pause() o un semáforo para esperar indefinidamente
+    // El hilo terminará cuando el proceso termine
+    
+    // ❌ NO hacer loop de lectura, causa "Bad file descriptor"
+    
+    // ✅ Alternativa: Usar pthread_cond_wait con una condición específica
+    // Pero por ahora, simplemente no hacer nada y dejar que el socket se cierre naturalmente
+    
+    log_info(logger, "Hilo atender_query para Query ID %d terminando", solicitud->Id);
+    
+    free(data);
+    return NULL;
 }
 
-void *atender_worker(t_attend_client_data *arg)
-{
-	t_attend_client_data *data = (t_attend_client_data *)arg;
-	int fd_cliente = data->socket_cliente;
-	t_log *logger = data->logger;
-	// t_tarea* tarea = algoritmo_fifo();  //pido tarea fifo
-	pthread_mutex_lock(&mutex_workers);
-	list_add(arg->lista_worker, (void *)(intptr_t)fd_cliente);
-	pthread_mutex_unlock(&mutex_workers);
+// void *atender_worker(t_attend_client_data *arg)
+// {
+// 	t_attend_client_data *data = (t_attend_client_data *)arg;
+// 	int fd_cliente = data->socket_cliente;
+// 	t_log *logger = data->logger;
+// 	// t_tarea* tarea = algoritmo_fifo();  //pido tarea fifo
+// 	pthread_mutex_lock(&mutex_workers);
+// 	list_add(arg->lista_worker, (void *)(intptr_t)fd_cliente);
+// 	pthread_mutex_unlock(&mutex_workers);
 
-	pthread_cond_signal(&cond_tareas);
+// 	pthread_cond_signal(&cond_tareas);
 
-	log_info(logger, "Se conecta el worker %d - cantidad total de workers %d", arg->workerId, list_size(data->lista_worker));
+// 	log_info(logger, "Se conecta el worker %d - cantidad total de workers %d", arg->workerId, list_size(data->lista_worker));
 
-	char buffer[64];
-	while (1)
-	{
-		int bytes = read(fd_cliente, buffer, sizeof(buffer));
+// 	char buffer[64];
+// 	while (1)
+// 	{
+// 		int bytes = read(fd_cliente, buffer, sizeof(buffer));
 
-		if (bytes == 0)
-		{ // bytes = 0 --> cliente cerro conexion
-			pthread_mutex_lock(&mutex_workers);
-			list_remove_element(arg->lista_worker, (void *)(intptr_t)fd_cliente);
-			pthread_mutex_unlock(&mutex_workers);
-			log_info(logger, "Se desconecta el worker %d - se finaliza la Query id (falta decir que query tiene asignada), cantidad total de Workers %d", arg->workerId, list_size(data->lista_worker));
-			close(fd_cliente); // cierra el socket
-		}
-		else if (bytes < 0)
-		{												 // bytes < 0 --> hubo un error
-			if (errno == EAGAIN || errno == EWOULDBLOCK) // Si el error es EAGAIN o EWOULDBLOCK, el socket esta en modo no bloqueante --> no hay datos
-				continue;
-		}
-		else
-		{
-			pthread_mutex_lock(&mutex_workers);
-			list_remove_element(arg->lista_worker, (void *)(intptr_t)fd_cliente);
-			pthread_mutex_unlock(&mutex_workers);
+// 		if (bytes == 0)
+// 		{ // bytes = 0 --> cliente cerro conexion
+// 			pthread_mutex_lock(&mutex_workers);
+// 			list_remove_element(arg->lista_worker, (void *)(intptr_t)fd_cliente);
+// 			pthread_mutex_unlock(&mutex_workers);
+// 			log_info(logger, "Se desconecta el worker %d - se finaliza la Query id (falta decir que query tiene asignada), cantidad total de Workers %d", arg->workerId, list_size(data->lista_worker));
+// 			close(fd_cliente); // cierra el socket
+// 		}
+// 		else if (bytes < 0)
+// 		{												 // bytes < 0 --> hubo un error
+// 			if (errno == EAGAIN || errno == EWOULDBLOCK) // Si el error es EAGAIN o EWOULDBLOCK, el socket esta en modo no bloqueante --> no hay datos
+// 				continue;
+// 		}
+// 		else
+// 		{
+// 			pthread_mutex_lock(&mutex_workers);
+// 			list_remove_element(arg->lista_worker, (void *)(intptr_t)fd_cliente);
+// 			pthread_mutex_unlock(&mutex_workers);
 
-			log_error(logger, "Error al leer al worker");
-			close(fd_cliente);
+// 			log_error(logger, "Error al leer al worker");
+// 			close(fd_cliente);
 
-			break;
-		}
-	}
-	free(data);
-	return NULL;
-}
+// 			break;
+// 		}
+// 	}
+// 	free(data);
+// 	return NULL;
+// }
 
 void *atender_worker_storage(void *arg)
 {
@@ -571,20 +555,145 @@ bool prioridad_menor(void *tarea1, void *tarea2)
 
 void *recibir_resultado(void *arg)
 {
-	t_attend_client_data_result *data = (t_attend_client_data_result *)arg;
-	// Recibir resultado de la tarea
-	t_tarea *resultado = recibir_tarea(data->socket_cliente);
-	char *lectura;
-	enviar_tarea(data->tarea->fd_socket, resultado); // envio el resultado al query control
-	recv(data->socket_cliente, &lectura, sizeof(lectura), 0);
-	send(data->tarea->fd_socket, &lectura, sizeof(lectura), 0);
-	// Vuelve a estar disponible el worker
-	pthread_mutex_lock(&mutex_workers);
-	list_add(data->lista_worker, (void *)(intptr_t)data->socket_cliente);
-	pthread_mutex_unlock(&mutex_workers);
+    t_attend_client_data_result *data = (t_attend_client_data_result *)arg;
+    
+    int cod_op = recibir_operacion(data->socket_cliente);
+    
+    if (cod_op == -1)
+    {
+        log_error(data->logger, "Worker desconectado mientras esperaba resultado");
+        
+        // ✅ Marcar como completada incluso si hay error
+        if (data->tarea_completada) {
+            *data->tarea_completada = true;
+        }
+        
+        close(data->socket_cliente);
+        liberar_tarea(data->tarea);
+        free(data);
+        return NULL;
+    }
+    
+    // ✅ Si recibimos cualquier respuesta (PAQUETE, MENSAJE, RESPUESTA_DESALOJO),
+    // significa que la ejecución original terminó o se desalojó
+    // Setear flag INMEDIATAMENTE para evitar race condition
+    if (cod_op == PAQUETE || cod_op == MENSAJE)
+    {
+        if (data->tarea_completada) {
+            *data->tarea_completada = true;
+        }
+    }
+    
+    t_tarea *resultado = recibir_tarea(data->socket_cliente);
+    
+    if (!resultado)
+    {
+        log_error(data->logger, "Error al recibir tarea de resultado");
+        close(data->socket_cliente);
+        liberar_tarea(data->tarea);
+        free(data);
+        return NULL;
+    }
+    
+    int tarea_id = resultado->Id;
+    int resultado_pc = resultado->PC;
+    int fd_query_control = data->tarea->fd_socket;
+    bool liberar_resultado = true;
+    
+    if (cod_op == PAQUETE)
+    {
+        log_info(data->logger, "Tarea ID %d completada exitosamente", tarea_id);
+        
+        // Enviar resultado al query_control
+        if (reenviar_resultado_query(fd_query_control, cod_op, resultado) != 0)
+        {
+            log_error(data->logger, "Error al enviar resultado a query_control");
+        }
+        else
+        {
+            log_info(data->logger, "Resultado enviado exitosamente a query_control para tarea %d", tarea_id);
+        }
+        
+        // ✅ NO hacer shutdown ni close, el query_control cerrará su lado
+        
+        liberar_resultado = true;
+    }
+    else if (cod_op == MENSAJE)
+    {
+        log_error(data->logger, "Tarea ID %d finalizada con error", tarea_id);
+        
+        if (reenviar_resultado_query(fd_query_control, cod_op, resultado) != 0)
+        {
+            log_error(data->logger, "Error al enviar resultado a query_control");
+        }
+        else
+        {
+            log_info(data->logger, "Resultado de error enviado a query_control para tarea %d", tarea_id);
+        }
+        
+        // ✅ NO hacer shutdown ni close
+        
+        liberar_resultado = true;
+    }
+    else if (cod_op == RESPUESTA_DESALOJO)
+    {
+        log_info(data->logger, "Tarea ID %d fue desalojada en PC %d", tarea_id, resultado_pc);
+        
+        pthread_mutex_lock(&mutex_tareas);
+        list_add(data->lista_tareas, resultado);
+        pthread_mutex_unlock(&mutex_tareas);
+        
+        liberar_resultado = false;
+        
+        // ✅ Si el algoritmo es AGING, reiniciar el aging para la tarea desalojada
+        if (data->algoritmo && !strcmp(data->algoritmo, "AGING"))
+        {
+            log_info(data->logger, "Reiniciando aging para tarea desalojada ID %d con prioridad %d", 
+                     resultado->Id, resultado->prioridad);
+            
+            t_attend_client_data *data_aging = malloc(sizeof(t_attend_client_data));
+            data_aging->tarea = resultado;
+            data_aging->tiempo = data->tiempo;
+            data_aging->logger = data->logger;
+            data_aging->lista_tareas = data->lista_tareas;
+            data_aging->Id = resultado->Id;
 
-	liberar_tarea(data->tarea);
-	return NULL;
+            pthread_t thread_aging;
+            pthread_create(&thread_aging, NULL, (void *(*)(void *))aging_thread, data_aging);
+            pthread_detach(thread_aging);
+        }
+        
+        // Señalizar que hay una nueva tarea disponible
+        pthread_cond_signal(&cond_tareas);
+        
+        // NO cerrar fd_query_control, la tarea se reencoló
+    }
+    else
+    {
+        log_error(data->logger, "Código de operación inesperado del worker: %d", cod_op);
+        close(fd_query_control);
+        liberar_resultado = true;
+    }
+    
+    liberar_tarea(data->tarea);
+    if (liberar_resultado) {
+        liberar_tarea(resultado);
+    }
+    
+    // ✅ Flag ya fue seteada al principio de la función
+    
+    pthread_mutex_lock(&mutex_workers);
+    list_add(data->lista_worker, (void *)(intptr_t)data->socket_cliente);
+    int total_workers = list_size(data->lista_worker);
+    pthread_mutex_unlock(&mutex_workers);
+    
+    log_info(data->logger, "Worker vuelve a estar disponible (total: %d)", total_workers);
+    
+    pthread_cond_signal(&cond_tareas);
+    
+    free(data);
+    // ✅ NO liberar tarea_completada aquí, lo hace desalojo_worker
+    return NULL;
 }
 
 // void* desalojo_worker(void* arg) {
@@ -614,173 +723,210 @@ void *recibir_resultado(void *arg)
 
 void *desalojo_worker(void *arg)
 {
-	t_attend_client_data_desalojo *data = (t_attend_client_data_desalojo *)arg;
-
-	while (1)
-	{
-		pthread_mutex_lock(&mutex_tareas);
-
-		// Si no hay tareas en espera, no hay nada que desalojar
-		if (list_size(data->lista_tareas) == 0)
-		{
-			pthread_mutex_unlock(&mutex_tareas);
-			usleep(100000); // 100ms
-			continue;
-		}
-
-		// Ordenar por prioridad
-		list_sort(data->lista_tareas, prioridad_menor);
-		t_tarea *tarea_nueva = list_get(data->lista_tareas, 0);
-
-		// Solo desalojar si la nueva tiene MAYOR prioridad (menor número)
-		if (tarea_nueva->prioridad < data->tarea->prioridad)
-		{
-			// Remover la tarea nueva de la lista
-			list_remove(data->lista_tareas, 0);
-			pthread_mutex_unlock(&mutex_tareas);
-
-			log_info(data->logger, "Desalojando tarea ID %d (prioridad %d) por tarea ID %d (prioridad %d)",
-					 data->tarea->Id, data->tarea->prioridad,
-					 tarea_nueva->Id, tarea_nueva->prioridad);
-
-			// 1. Enviar señal de desalojo
-			int cod_desalojo = DESALOJO;
-			int ret = send(data->socket_cliente, &cod_desalojo, sizeof(int), 0);
-
-			if (ret <= 0)
-			{
-				log_error(data->logger, "Error al enviar desalojo");
-				pthread_mutex_lock(&mutex_tareas);
-				list_add(data->lista_tareas, tarea_nueva);
-				pthread_mutex_unlock(&mutex_tareas);
-				break;
-			}
-
-			// 2. Esperar código de respuesta
-			int cod_op = recibir_operacion(data->socket_cliente);
-
-			if (cod_op != RESPUESTA_DESALOJO)
-			{
-				log_error(data->logger, "No se recibió RESPUESTA_DESALOJO (cod: %d)", cod_op);
-				pthread_mutex_lock(&mutex_tareas);
-				list_add(data->lista_tareas, tarea_nueva);
-				pthread_mutex_unlock(&mutex_tareas);
-				break;
-			}
-
-			// 3. Recibir la tarea desalojada con PC actualizado
-			t_tarea *tarea_desalojada = recibir_tarea(data->socket_cliente);
-
-			log_info(data->logger, "Tarea ID %d desalojada en PC %d",
-					 tarea_desalojada->Id, tarea_desalojada->PC);
-
-			// 4. Reencolar la tarea desalojada
-			pthread_mutex_lock(&mutex_tareas);
-			list_add(data->lista_tareas, tarea_desalojada);
-			pthread_mutex_unlock(&mutex_tareas);
-
-			// 5. Enviar la nueva tarea al worker
-			if (enviar_tarea(data->socket_cliente, tarea_nueva) != 0)
-			{
-				log_error(data->logger, "Error al enviar nueva tarea");
-				pthread_mutex_lock(&mutex_tareas);
-				list_add(data->lista_tareas, tarea_nueva);
-				pthread_mutex_unlock(&mutex_tareas);
-				break;
-			}
-
-			log_info(data->logger, "Nueva tarea ID %d asignada al worker", tarea_nueva->Id);
-
-			// 6. Actualizar la tarea actual
-			data->tarea = tarea_nueva;
-		}
-		else
-		{
-			pthread_mutex_unlock(&mutex_tareas);
-			usleep(100000); // Revisar cada 100ms
-		}
-	}
-
-	free(data);
-	return NULL;
+    t_attend_client_data_desalojo *data = (t_attend_client_data_desalojo *)arg;
+    
+    // ✅ Verificar periódicamente, no solo una vez
+    while (1)
+    {
+        usleep(data->tiempo_desalojo * 1000);
+        
+        // ✅ Primero verificar si la tarea terminó (evita use-after-free)
+        if (*data->tarea_completada)
+        {
+            log_info(data->logger, "Tarea ID %d completada, terminando hilo de desalojo", data->tarea_id);
+            free(data->tarea_completada);
+            free(data);
+            return NULL;
+        }
+        
+        // ✅ Verificar si la tarea fue reencolada (desalojada)
+        pthread_mutex_lock(&mutex_tareas);
+        
+        bool tarea_reencolada = false;
+        for (int i = 0; i < list_size(data->lista_tareas); i++)
+        {
+            t_tarea *t = list_get(data->lista_tareas, i);
+            if (t && t->Id == data->tarea_id)
+            {
+                // La tarea ya fue reencolada, no está en ejecución
+                tarea_reencolada = true;
+                break;
+            }
+        }
+        
+        pthread_mutex_unlock(&mutex_tareas);
+        
+        if (tarea_reencolada)
+        {
+            log_info(data->logger, "Tarea ID %d ya fue desalojada, terminando hilo de desalojo", data->tarea_id);
+            free(data->tarea_completada);
+            free(data);
+            return NULL;
+        }
+        
+        // Buscar una tarea con mayor prioridad
+        pthread_mutex_lock(&mutex_tareas);
+        
+        t_tarea *tarea_mayor_prioridad = NULL;
+        for (int i = 0; i < list_size(data->lista_tareas); i++)
+        {
+            t_tarea *t = list_get(data->lista_tareas, i);
+            if (t && t->prioridad < data->tarea_prioridad)
+            {
+                tarea_mayor_prioridad = t;
+                break;
+            }
+        }
+        
+        pthread_mutex_unlock(&mutex_tareas);
+        
+        if (tarea_mayor_prioridad)
+        {
+            // ✅ VERIFICAR NUEVAMENTE si la tarea completó antes de enviar desalojo
+            if (*data->tarea_completada)
+            {
+                log_info(data->logger, "Tarea ID %d completó antes de desalojar, terminando hilo", data->tarea_id);
+                free(data->tarea_completada);
+                free(data);
+                return NULL;
+            }
+            
+            // ✅ Encontramos una tarea con mayor prioridad, desalojar
+            log_info(data->logger, "🔄 Desalojando tarea ID %d (prioridad %d) por tarea ID %d (prioridad %d)",
+                     data->tarea_id, data->tarea_prioridad,
+                     tarea_mayor_prioridad->Id, tarea_mayor_prioridad->prioridad);
+            
+            // Enviar señal de desalojo al worker
+            int cod_op = DESALOJO;  // ✅ DESALOJO (3), no RESPUESTA_DESALOJO (4)
+            int ret = send(data->socket_cliente, &cod_op, sizeof(int), 0);
+            
+            if (ret <= 0)
+            {
+                log_error(data->logger, "Error al enviar señal de desalojo al worker");
+            }
+            
+            free(data->tarea_completada);
+            free(data);
+            return NULL;
+        }
+        
+        log_info(data->logger, "Verificando desalojo: Tarea ID %d (prioridad %d) - sin tareas de mayor prioridad",
+                 data->tarea_id, data->tarea_prioridad);
+    }
+    
+    free(data->tarea_completada);
+    free(data);
+    return NULL;
 }
 
 void *algoritmo_fifo(t_attend_client_data *arg)
 {
-	t_tarea *tarea = NULL;
-	tarea = list_remove(arg->lista_tareas, 0);
-	int socket_worker = (int)(intptr_t)list_remove(arg->lista_worker, 0);
+    t_tarea *tarea = NULL;
+    tarea = list_remove(arg->lista_tareas, 0);
+    int socket_worker = (int)(intptr_t)list_remove(arg->lista_worker, 0);
 
-	pthread_mutex_unlock(&mutex_workers);
-	pthread_mutex_unlock(&mutex_tareas);
+    pthread_mutex_unlock(&mutex_workers);
+    pthread_mutex_unlock(&mutex_tareas);
 
-	if (enviar_tarea(socket_worker, tarea) != 0)
-	{
-		log_error(arg->logger, "Worker %d desconectado, se elimina de la lista", socket_worker);
-		close(socket_worker);
-		free(tarea->file_path);
-		free(tarea);
-	}
+    if (enviar_tarea(socket_worker, tarea) != 0)
+    {
+        log_error(arg->logger, "Worker %d desconectado, se elimina de la lista", socket_worker);
+        close(socket_worker);
+        
+        // Reencolar la tarea
+        pthread_mutex_lock(&mutex_tareas);
+        list_add(arg->lista_tareas, tarea);
+        pthread_mutex_unlock(&mutex_tareas);
+        
+        return NULL;
+    }
 
-	log_info(arg->logger, "File de tarea enviada %s", tarea->file_path);
-	log_info(arg->logger, "Se envia la Query %d (prioridad: %d) enviada al Worker %d", tarea->Id, tarea->prioridad, socket_worker);
+    log_info(arg->logger, "File de tarea enviada %s", tarea->file_path);
+    log_info(arg->logger, "Se envia la Query %d (prioridad: %d) enviada al Worker %d", tarea->Id, tarea->prioridad, socket_worker);
 
-	// Recibir resultado de la tarea
+    // Recibir resultado de la tarea
+    pthread_t hilo_resultado;
+    t_attend_client_data_result *resultado_data = malloc(sizeof(t_attend_client_data_result));
+    resultado_data->socket_cliente = socket_worker;
+    resultado_data->tarea = tarea;
+    resultado_data->logger = arg->logger;
+    resultado_data->lista_tareas = arg->lista_tareas;
+    resultado_data->lista_worker = arg->lista_worker;
+    resultado_data->tarea_completada = NULL; // ✅ FIFO no usa desalojo
+    resultado_data->tiempo = arg->tiempo;
+    resultado_data->algoritmo = arg->algoritmo;
 
-	pthread_t hilo_resultado;
-	t_attend_client_data_result *resultado_data = malloc(sizeof(t_attend_client_data_result));
-	resultado_data->socket_cliente = socket_worker;
-	resultado_data->tarea = tarea;
-
-	pthread_create(&hilo_resultado, NULL, (void *)recibir_resultado, (void *)resultado_data);
+    pthread_create(&hilo_resultado, NULL, (void *)recibir_resultado, (void *)resultado_data);
+    pthread_detach(hilo_resultado);
+    
+    return NULL;
 }
 
 // comparador de prioridades para el aging
 
 void *algoritmo_aging(t_attend_client_data *arg)
 {
-	t_tarea *tarea = NULL;
-	// pthread_mutex_lock(&mutex_tareas);
-	list_sorted(arg->lista_tareas, prioridad_menor);
-	tarea = list_remove(arg->lista_tareas, 0);
-	// pthread_mutex_unlock(&mutex_tareas);
-	// pthread_mutex_lock(&mutex_workers);
-	int socket_worker = (int)(intptr_t)list_remove(arg->lista_worker, 0);
-	// pthread_mutex_unlock(&mutex_workers);
+    t_tarea *tarea = NULL;
+    list_sorted(arg->lista_tareas, prioridad_menor);
+    tarea = list_remove(arg->lista_tareas, 0);
+    int socket_worker = (int)(intptr_t)list_remove(arg->lista_worker, 0);
 
-	pthread_mutex_unlock(&mutex_workers);
+    pthread_mutex_unlock(&mutex_workers);
     pthread_mutex_unlock(&mutex_tareas);
 
-	if (enviar_tarea(socket_worker, tarea) != 0)
-	{
-		log_error(arg->logger, "Worker %d desconectado, se elimina de la lista", socket_worker);
-		close(socket_worker);
-		free(tarea->file_path);
-		free(tarea);
-	}
+    if (enviar_tarea(socket_worker, tarea) != 0)
+    {
+        log_error(arg->logger, "Worker %d desconectado, se elimina de la lista", socket_worker);
+        close(socket_worker);
+        
+        // Reencolar la tarea
+        pthread_mutex_lock(&mutex_tareas);
+        list_add(arg->lista_tareas, tarea);
+        pthread_mutex_unlock(&mutex_tareas);
+        
+        return NULL;
+    }
 
-	log_info(arg->logger, "File de tarea enviada %s", tarea->file_path);
-	log_info(arg->logger, "Se envia la Query %d (prioridad: %d) enviada al Worker %d", tarea->Id, tarea->prioridad, socket_worker);
-	// Desalojo
+    log_info(arg->logger, "File de tarea enviada %s", tarea->file_path);
+    log_info(arg->logger, "Se envia la Query %d (prioridad: %d) enviada al Worker %d", tarea->Id, tarea->prioridad, socket_worker);
+    
+    // ✅ Flag compartida para indicar cuando la tarea termina
+    bool *tarea_completada = malloc(sizeof(bool));
+    *tarea_completada = false;
+    
+    // Desalojo
+    pthread_t hilo_desalojo;
+    t_attend_client_data_desalojo *desalojo_data = malloc(sizeof(t_attend_client_data_desalojo));
+    desalojo_data->socket_cliente = socket_worker;
+    desalojo_data->lista_tareas = arg->lista_tareas;
+    desalojo_data->tarea_id = tarea->Id;              // ✅ Solo el ID
+    desalojo_data->tarea_prioridad = tarea->prioridad; // ✅ Copia de prioridad
+    desalojo_data->logger = arg->logger;
+	desalojo_data->tiempo_desalojo = arg->tiempo;
+    desalojo_data->tarea_completada = tarea_completada; // ✅ Flag compartida
 
-	pthread_t hilo_desalojo;
-	t_attend_client_data_desalojo *desalojo_data = malloc(sizeof(t_attend_client_data_desalojo));
-	desalojo_data->socket_cliente = socket_worker;
-	desalojo_data->lista_tareas = arg->lista_tareas;
-	desalojo_data->tarea = tarea;
+    pthread_create(&hilo_desalojo, NULL, (void *)desalojo_worker, (void *)desalojo_data);
+    pthread_detach(hilo_desalojo);
+    
+    log_info(arg->logger, "Hilo de desalojo creado para tarea ID %d", tarea->Id);
 
-	pthread_create(&hilo_desalojo, NULL, (void *)desalojo_worker, (void *)desalojo_data);
+    // Recibir resultado de la tarea
+    pthread_t hilo_resultado;
+    t_attend_client_data_result *resultado_data = malloc(sizeof(t_attend_client_data_result));
+    resultado_data->socket_cliente = socket_worker;
+    resultado_data->tarea = tarea;
+    resultado_data->logger = arg->logger;
+    resultado_data->lista_tareas = arg->lista_tareas;
+    resultado_data->lista_worker = arg->lista_worker;
+    resultado_data->tarea_completada = tarea_completada; // ✅ Pasar flag
+    resultado_data->tiempo = arg->tiempo;                // ✅ Para aging de tareas desalojadas
+    resultado_data->algoritmo = arg->algoritmo;          // ✅ Para saber si reiniciar aging
 
-	// Recibir resultado de la tarea
-
-	pthread_t hilo_resultado;
-	t_attend_client_data_result *resultado_data = malloc(sizeof(t_attend_client_data_result));
-	resultado_data->socket_cliente = socket_worker;
-	resultado_data->tarea = tarea;
-
-	pthread_create(&hilo_resultado, NULL, (void *)recibir_resultado, (void *)resultado_data);
+    pthread_create(&hilo_resultado, NULL, (void *)recibir_resultado, (void *)resultado_data);
+    pthread_detach(hilo_resultado);
+    
+    return NULL;
 }
-
 // A traves de este hilo, saco tareas de la cola y asigno a los Workers (reparto tareas)
 
 void *planificador(void *arg)
@@ -849,6 +995,11 @@ int enviar_tarea(int socket_worker, t_tarea *tarea)
 {
     int ret;
 
+	int cod_op = TAREA;
+	ret = send(socket_worker, &cod_op, sizeof(int), 0);
+	if (ret <= 0)
+		return -1;
+
     ret = send(socket_worker, &(tarea->prioridad), sizeof(int), 0);
     if (ret <= 0)
         return -1;
@@ -879,23 +1030,83 @@ int enviar_tarea(int socket_worker, t_tarea *tarea)
 
 t_tarea *recibir_tarea(int socket_master)
 {
-	t_tarea *tarea = malloc(sizeof(t_tarea));
+    t_tarea *tarea = malloc(sizeof(t_tarea));
+    if (!tarea)
+        return NULL;
 
-	recv(socket_master, &(tarea->prioridad), sizeof(int), MSG_WAITALL);
-	recv(socket_master, &(tarea->fd_socket), sizeof(int), MSG_WAITALL);
+    int ret;
 
-	// ← NUEVO: Recibir Id
-	recv(socket_master, &(tarea->Id), sizeof(int), MSG_WAITALL);
+    // 1. ✅ Leer código TAREA primero
+    int cod_op;
+    ret = recv(socket_master, &cod_op, sizeof(int), MSG_WAITALL);
+    if (ret <= 0 || cod_op != TAREA)
+    {
+        free(tarea);
+        return NULL;
+    }
 
-	// ← NUEVO: Recibir PC
-	recv(socket_master, &(tarea->PC), sizeof(int), MSG_WAITALL);
+    // 2. Recibir prioridad
+    ret = recv(socket_master, &(tarea->prioridad), sizeof(int), MSG_WAITALL);
+    if (ret <= 0)
+    {
+        free(tarea);
+        return NULL;
+    }
 
-	int len;
-	recv(socket_master, &len, sizeof(int), MSG_WAITALL);
-	tarea->file_path = malloc(len);
-	recv(socket_master, tarea->file_path, len, MSG_WAITALL);
+    // 3. Recibir fd_socket
+    ret = recv(socket_master, &(tarea->fd_socket), sizeof(int), MSG_WAITALL);
+    if (ret <= 0)
+    {
+        free(tarea);
+        return NULL;
+    }
 
-	return tarea;
+    // 4. Recibir Id
+    ret = recv(socket_master, &(tarea->Id), sizeof(int), MSG_WAITALL);
+    if (ret <= 0)
+    {
+        free(tarea);
+        return NULL;
+    }
+
+    // 5. Recibir PC
+    ret = recv(socket_master, &(tarea->PC), sizeof(int), MSG_WAITALL);
+    if (ret <= 0)
+    {
+        free(tarea);
+        return NULL;
+    }
+
+    // 6. Recibir longitud del file_path
+    int len;
+    ret = recv(socket_master, &len, sizeof(int), MSG_WAITALL);
+    if (ret <= 0 || len <= 0 || len > 1024)
+    {
+        free(tarea);
+        return NULL;
+    }
+
+    // 7. Reservar memoria para file_path
+    tarea->file_path = malloc(len);
+    if (!tarea->file_path)
+    {
+        free(tarea);
+        return NULL;
+    }
+
+    // 8. Recibir file_path
+    ret = recv(socket_master, tarea->file_path, len, MSG_WAITALL);
+    if (ret <= 0)
+    {
+        free(tarea->file_path);
+        free(tarea);
+        return NULL;
+    }
+
+    // 9. ✅ Asegurar terminación NULL
+    tarea->file_path[len - 1] = '\0';
+
+    return tarea;
 }
 
 int enviar_desalojo(int socket_worker)
@@ -914,4 +1125,237 @@ t_tarea *recibir_respuesta_desalojo(int socket_worker)
 	// El worker ya envió el código RESPUESTA_DESALOJO
 	// Solo recibimos la tarea con el PC actualizado
 	return recibir_tarea(socket_worker);
+}
+
+int enviar_query_request(int socket_master, int prioridad, char* file_path)
+{
+    int ret;
+
+    // Enviar prioridad
+    ret = send(socket_master, &prioridad, sizeof(int), 0);
+    if (ret <= 0)
+        return -1;
+
+    // Enviar longitud del file_path
+    int len = strlen(file_path) + 1;
+    ret = send(socket_master, &len, sizeof(int), 0);
+    if (ret <= 0)
+        return -1;
+
+    // Enviar file_path
+    ret = send(socket_master, file_path, len, 0);
+    if (ret <= 0)
+        return -1;
+
+    return 0;
+}
+
+// Nueva función para recibir solicitud en el master (SIN código de operación)
+t_tarea* recibir_query_request(int socket_query)
+{
+    t_tarea *tarea = malloc(sizeof(t_tarea));
+
+    // Recibir prioridad
+    if (recv(socket_query, &(tarea->prioridad), sizeof(int), MSG_WAITALL) <= 0)
+    {
+        free(tarea);
+        return NULL;
+    }
+
+    // Recibir longitud del nombre de archivo
+    int len;
+    if (recv(socket_query, &len, sizeof(int), MSG_WAITALL) <= 0)
+    {
+        free(tarea);
+        return NULL;
+    }
+
+    // Recibir nombre de archivo
+    tarea->file_path = malloc(len);
+    if (recv(socket_query, tarea->file_path, len, MSG_WAITALL) <= 0)
+    {
+        free(tarea->file_path);
+        free(tarea);
+        return NULL;
+    }
+
+    // Inicializar otros campos (se asignarán después)
+    tarea->fd_socket = socket_query;
+    tarea->Id = 0;
+    tarea->PC = 0;
+
+    return tarea;
+}
+
+int reenviar_resultado_query(int socket_query, int cod_op, t_tarea* tarea)
+{
+    int ret;
+    
+    // Enviar código de operación (PAQUETE o MENSAJE)
+    ret = send(socket_query, &cod_op, sizeof(int), 0);
+    if (ret <= 0)
+        return -1;
+    
+    // Enviar código TAREA
+    int cod_tarea = TAREA;
+    ret = send(socket_query, &cod_tarea, sizeof(int), 0);
+    if (ret <= 0)
+        return -1;
+    
+    // Enviar datos de la tarea
+    ret = send(socket_query, &(tarea->prioridad), sizeof(int), 0);
+    if (ret <= 0)
+        return -1;
+
+    ret = send(socket_query, &(tarea->fd_socket), sizeof(int), 0);
+    if (ret <= 0)
+        return -1;
+
+    ret = send(socket_query, &(tarea->Id), sizeof(int), 0);
+    if (ret <= 0)
+        return -1;
+
+    ret = send(socket_query, &(tarea->PC), sizeof(int), 0);
+    if (ret <= 0)
+        return -1;
+
+    int len = strlen(tarea->file_path) + 1;
+    ret = send(socket_query, &len, sizeof(int), 0);
+    if (ret <= 0)
+        return -1;
+
+    ret = send(socket_query, tarea->file_path, len, 0);
+    if (ret <= 0)
+        return -1;
+
+    return 0;
+}
+
+t_tarea *recibir_tarea_sin_codigo(int socket_cliente)
+{
+    t_tarea *tarea = malloc(sizeof(t_tarea));
+    if (!tarea)
+        return NULL;
+
+    int ret;
+
+    // NO leer código TAREA (ya fue leído antes)
+
+    // Recibir prioridad
+    ret = recv(socket_cliente, &(tarea->prioridad), sizeof(int), MSG_WAITALL);
+    if (ret <= 0)
+    {
+        free(tarea);
+        return NULL;
+    }
+
+    // Recibir fd_socket
+    ret = recv(socket_cliente, &(tarea->fd_socket), sizeof(int), MSG_WAITALL);
+    if (ret <= 0)
+    {
+        free(tarea);
+        return NULL;
+    }
+
+    // Recibir Id
+    ret = recv(socket_cliente, &(tarea->Id), sizeof(int), MSG_WAITALL);
+    if (ret <= 0)
+    {
+        free(tarea);
+        return NULL;
+    }
+
+    // Recibir PC
+    ret = recv(socket_cliente, &(tarea->PC), sizeof(int), MSG_WAITALL);
+    if (ret <= 0)
+    {
+        free(tarea);
+        return NULL;
+    }
+
+    // Recibir longitud del file_path
+    int len;
+    ret = recv(socket_cliente, &len, sizeof(int), MSG_WAITALL);
+    if (ret <= 0 || len <= 0 || len > 1024)
+    {
+        free(tarea);
+        return NULL;
+    }
+
+    // Reservar memoria para file_path
+    tarea->file_path = malloc(len);
+    if (!tarea->file_path)
+    {
+        free(tarea);
+        return NULL;
+    }
+
+    // Recibir file_path
+    ret = recv(socket_cliente, tarea->file_path, len, MSG_WAITALL);
+    if (ret <= 0)
+    {
+        free(tarea->file_path);
+        free(tarea);
+        return NULL;
+    }
+
+    // Asegurar terminación en NULL
+    tarea->file_path[len - 1] = '\0';
+
+    return tarea;
+}
+
+int enviar_resultado_tarea(int socket_master, t_tarea *tarea, bool exito)
+{
+    if (!tarea || !tarea->file_path)
+    {
+        return -1;
+    }
+
+    int ret;
+
+    // 1. Enviar código según resultado (PAQUETE o MENSAJE)
+    int cod_op = exito ? PAQUETE : MENSAJE;
+    ret = send(socket_master, &cod_op, sizeof(int), 0);
+    if (ret <= 0)
+        return -1;
+
+    // 2. Enviar código TAREA
+    int cod_tarea = TAREA;
+    ret = send(socket_master, &cod_tarea, sizeof(int), 0);
+    if (ret <= 0)
+        return -1;
+
+    // 3. Enviar prioridad
+    ret = send(socket_master, &(tarea->prioridad), sizeof(int), 0);
+    if (ret <= 0)
+        return -1;
+
+    // 4. Enviar fd_socket
+    ret = send(socket_master, &(tarea->fd_socket), sizeof(int), 0);
+    if (ret <= 0)
+        return -1;
+
+    // 5. Enviar Id
+    ret = send(socket_master, &(tarea->Id), sizeof(int), 0);
+    if (ret <= 0)
+        return -1;
+
+    // 6. Enviar PC
+    ret = send(socket_master, &(tarea->PC), sizeof(int), 0);
+    if (ret <= 0)
+        return -1;
+
+    // 7. Enviar longitud de file_path
+    int len = strlen(tarea->file_path) + 1;
+    ret = send(socket_master, &len, sizeof(int), 0);
+    if (ret <= 0)
+        return -1;
+
+    // 8. Enviar file_path
+    ret = send(socket_master, tarea->file_path, len, 0);
+    if (ret <= 0)
+        return -1;
+
+    return 0;
 }

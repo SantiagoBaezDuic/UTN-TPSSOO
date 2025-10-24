@@ -87,7 +87,7 @@ int main(int argc, char *argv[])
 
     if (conexion_storage != -1)
     {
-        log_info(worker_logger, "Conexion al Storage exitosa. IP: %s, Puerto: %s", 
+        log_info(worker_logger, "Conexion al Storage exitosa. IP: %s, Puerto: %s",
                  ip_storage, puerto_storage);
     }
     else
@@ -97,10 +97,10 @@ int main(int argc, char *argv[])
     }
 
     send(conexion_storage, &cod_op_bloque, sizeof(int), 0);
-    
+
     int block_size;
     recv(conexion_storage, &block_size, sizeof(int), MSG_WAITALL);
-    
+
     memoria_interna = malloc(storage_size);
     log_info(worker_logger, "El tamaño de bloque recibido es: %d", block_size);
 
@@ -108,7 +108,7 @@ int main(int argc, char *argv[])
 
     if (conexion_master != -1)
     {
-        log_info(worker_logger, "Conexion al Master exitosa. IP: %s, Puerto: %s", 
+        log_info(worker_logger, "Conexion al Master exitosa. IP: %s, Puerto: %s",
                  ip_master, puerto_master);
     }
     else
@@ -124,73 +124,103 @@ int main(int argc, char *argv[])
 
     log_info(worker_logger, "Worker iniciado y esperando tareas...");
 
-    // Loop principal unificado: recibir códigos de operación y procesarlos
+    // ✅ Loop principal: solo recibir TAREAS
     while (true)
     {
         int cod_op = recibir_operacion(conexion_master);
-        
+
         if (cod_op == -1)
         {
             log_info(worker_logger, "Conexión con master cerrada");
             break;
         }
-        
+
         switch (cod_op)
         {
-            case TAREA:
-            {
-                t_tarea *tarea = recibir_tarea(conexion_master);
-                
-                if (tarea == NULL)
-                {
-                    log_error(worker_logger, "Error al recibir tarea");
-                    break;
-                }
-                
-                log_info(worker_logger, "Recibida tarea ID: %d, prioridad: %d, file: %s, PC: %d",
-                         tarea->Id, tarea->prioridad, tarea->file_path, tarea->PC);
+        case TAREA:
+        {
+            // ✅ Usar recibir_tarea_sin_codigo porque ya leímos el código TAREA arriba
+            t_tarea *tarea = recibir_tarea_sin_codigo(conexion_master);
 
-                // Crear hilo ejecutor para esta tarea
-                pthread_t thread_ejecutor;
-                pthread_create(&thread_ejecutor, NULL, hilo_ejecutor, tarea);
-                
-                // Esperar a que termine (ya sea por completarse o por desalojo)
-                pthread_join(thread_ejecutor, NULL);
-                
-                log_info(worker_logger, "Hilo ejecutor terminado para tarea ID: %d", tarea->Id);
-                
-                // Liberar memoria de la tarea
-                if (tarea->file_path) {
-                    free(tarea->file_path);
-                }
-                free(tarea);
+            if (tarea == NULL)
+            {
+                log_error(worker_logger, "Error al recibir tarea");
                 break;
             }
+
+            log_info(worker_logger, "Recibida tarea ID: %d, prioridad: %d, file: %s, PC: %d",
+                     tarea->Id, tarea->prioridad, tarea->file_path, tarea->PC);
+
+            // ✅ Inicializar el contexto ANTES de crear los hilos
+            pthread_mutex_lock(&contexto_global->mutex);
+            contexto_global->tarea_actual = tarea;
+            contexto_global->ejecutando = true;
+            contexto_global->end_success = false;
+            contexto_global->end_error = false;
             
-            case DESALOJO:
-                log_info(worker_logger, "Recibida solicitud de desalojo del Master");
-                solicitar_desalojo();
-                break;
-                
-            default:
-                log_warning(worker_logger, "Código de operación desconocido: %d", cod_op);
-                break;
+            if (tarea->PC > 0)
+            {
+                contexto_global->program_counter = tarea->PC;
+                log_info(worker_logger, "✅ Contexto: ejecutando = TRUE, reanudando tarea ID %d desde PC: %d", tarea->Id, tarea->PC);
+            }
+            else
+            {
+                contexto_global->program_counter = 0;
+                log_info(worker_logger, "✅ Contexto: ejecutando = TRUE para tarea ID %d", tarea->Id);
+            }
+            pthread_mutex_unlock(&contexto_global->mutex);
+
+            // ✅ Crear hilo de escucha para desalojos DESPUÉS de setear ejecutando=true
+            pthread_t thread_escucha;
+            pthread_create(&thread_escucha, NULL, hilo_escucha_master, NULL);
+            pthread_detach(thread_escucha);
+
+            // Crear hilo ejecutor para esta tarea
+            pthread_t thread_ejecutor;
+            pthread_create(&thread_ejecutor, NULL, hilo_ejecutor, tarea);
+
+            // Esperar a que termine (ya sea por completarse o por desalojo)
+            pthread_join(thread_ejecutor, NULL);
+
+            log_info(worker_logger, "Hilo ejecutor terminado para tarea ID: %d", tarea->Id);
+
+            // ✅ Detener el hilo de escucha (ya no es necesario)
+            pthread_cancel(thread_escucha);
+
+            // Liberar memoria de la tarea
+            if (tarea->file_path)
+            {
+                free(tarea->file_path);
+            }
+            free(tarea);
+            break;
+        }
+
+        // ❌ ELIMINAR el caso DESALOJO del main
+        // case DESALOJO:
+        //     ...
+        //     break;
+
+        default:
+            log_warning(worker_logger, "Código de operación desconocido: %d", cod_op);
+            break;
         }
     }
 
 cleanup:
     log_info(worker_logger, "Finalizando Worker...");
     destruir_contexto();
-    
-    if (memoria_interna) {
+
+    if (memoria_interna)
+    {
         free(memoria_interna);
     }
-    
+
     liberar_conexion(conexion_master);
     liberar_conexion(conexion_storage);
     log_destroy(worker_logger);
     config_destroy(worker_config);
-    
+
     return 0;
 }
 
@@ -249,17 +279,28 @@ int handle_end(char **tokens, int conexion_storage, t_log *worker_logger)
     return 0; // Retornar un valor adecuado
 };
 
-static int command_from_string(const char *s) {
-    if (!s) return -1;
-    if (strcmp(s, "CREATE") == 0)   return CREATE;
-    if (strcmp(s, "TRUNCATE") == 0) return TRUNCATE;
-    if (strcmp(s, "WRITE") == 0)    return WRITE;
-    if (strcmp(s, "READ") == 0)     return READ;
-    if (strcmp(s, "TAG") == 0)      return TAG;
-    if (strcmp(s, "COMMIT") == 0)   return COMMIT;
-    if (strcmp(s, "FLUSH") == 0)    return FLUSH;
-    if (strcmp(s, "DELETE") == 0)   return DELETE;
-    if (strcmp(s, "END") == 0)      return END;
+static int command_from_string(const char *s)
+{
+    if (!s)
+        return -1;
+    if (strcmp(s, "CREATE") == 0)
+        return CREATE;
+    if (strcmp(s, "TRUNCATE") == 0)
+        return TRUNCATE;
+    if (strcmp(s, "WRITE") == 0)
+        return WRITE;
+    if (strcmp(s, "READ") == 0)
+        return READ;
+    if (strcmp(s, "TAG") == 0)
+        return TAG;
+    if (strcmp(s, "COMMIT") == 0)
+        return COMMIT;
+    if (strcmp(s, "FLUSH") == 0)
+        return FLUSH;
+    if (strcmp(s, "DELETE") == 0)
+        return DELETE;
+    if (strcmp(s, "END") == 0)
+        return END;
     return -1;
 }
 
@@ -268,6 +309,8 @@ void inicializar_contexto(int conexion_master, int conexion_storage)
     contexto_global = malloc(sizeof(t_contexto_ejecucion));
     pthread_mutex_init(&contexto_global->mutex, NULL);
     contexto_global->ejecutando = false;
+    contexto_global->end_success = false;
+    contexto_global->end_error = false;
     contexto_global->program_counter = 0;
     contexto_global->tarea_actual = NULL;
     contexto_global->conexion_master = conexion_master;
@@ -308,56 +351,62 @@ void solicitar_desalojo()
 void enviar_respuesta_desalojo()
 {
     t_tarea *respuesta = malloc(sizeof(t_tarea));
-    
+
     pthread_mutex_lock(&contexto_global->mutex);
-    
+
     // Copiar datos de la tarea actual
     respuesta->Id = contexto_global->tarea_actual->Id;
     respuesta->prioridad = contexto_global->tarea_actual->prioridad;
     respuesta->fd_socket = contexto_global->tarea_actual->fd_socket;
     respuesta->PC = contexto_global->program_counter;
     respuesta->file_path = strdup(contexto_global->tarea_actual->file_path);
-    
+
     pthread_mutex_unlock(&contexto_global->mutex);
-    
+
     // Enviar código de operación
     int cod_op = RESPUESTA_DESALOJO;
     send(contexto_global->conexion_master, &cod_op, sizeof(int), 0);
-    
+
     // Enviar la tarea con el PC actualizado
     enviar_tarea(contexto_global->conexion_master, respuesta);
-    
-    log_info(worker_logger, "Respuesta de desalojo enviada. Tarea ID: %d, PC: %d", 
+
+    log_info(worker_logger, "Respuesta de desalojo enviada. Tarea ID: %d, PC: %d",
              respuesta->Id, respuesta->PC);
-    
+
     free(respuesta->file_path);
     free(respuesta);
 }
 
 void *hilo_escucha_master(void *arg)
 {
-    while (true)
+    log_info(worker_logger, "🎧 Hilo de escucha del master iniciado");
+    
+    while (contexto_global->ejecutando)  // ✅ Solo mientras se ejecuta una tarea
     {
         int cod_op = recibir_operacion(contexto_global->conexion_master);
         
+        log_info(worker_logger, "📨 Hilo escucha recibió código de operación: %d", cod_op);
+
         switch (cod_op)
         {
-            case DESALOJO:
-                log_info(worker_logger, "Recibida solicitud de desalojo del Master");
-                solicitar_desalojo();
-                break;
-                
-            case -1:
-                log_error(worker_logger, "Master desconectado");
-                solicitar_desalojo();
-                pthread_exit(NULL);
-                break;
-                
-            default:
-                log_warning(worker_logger, "Código de operación desconocido en escucha: %d", cod_op);
-                break;
+        case DESALOJO:
+            log_info(worker_logger, "Recibida solicitud de desalojo del Master");
+            solicitar_desalojo();
+            pthread_exit(NULL);  // ✅ Terminar el hilo después de desalojar
+            break;
+
+        case -1:
+            log_error(worker_logger, "Error al recibir operación en escucha");
+            pthread_exit(NULL);
+            break;
+
+        default:
+            log_warning(worker_logger, "Código de operación inesperado en escucha: %d", cod_op);
+            break;
         }
     }
+    
+    log_info(worker_logger, "🔚 Hilo de escucha del master terminado");
     return NULL;
 }
 
@@ -365,140 +414,203 @@ void *hilo_ejecutor(void *arg)
 {
     t_tarea *tarea = (t_tarea *)arg;
     
-    pthread_mutex_lock(&contexto_global->mutex);
-    contexto_global->tarea_actual = tarea;
-    contexto_global->ejecutando = true;
-    
-    // Si la tarea tiene un PC previo (fue desalojada), continuar desde allí
-    if (tarea->PC > 0) {
-        contexto_global->program_counter = tarea->PC;
-        log_info(worker_logger, "Reanudando tarea ID %d desde PC: %d", tarea->Id, tarea->PC);
-    } else {
-        contexto_global->program_counter = 0;
-    }
-    pthread_mutex_unlock(&contexto_global->mutex);
-    
+    // ✅ El contexto ya fue inicializado en el thread principal
+
     char ruta[512];
     snprintf(ruta, sizeof(ruta), "%s/%s", scripts_path, tarea->file_path);
-    
+
     FILE *file = fopen(ruta, "r");
     if (file == NULL)
     {
         log_error(worker_logger, "No se pudo abrir el archivo: %s", tarea->file_path);
         pthread_mutex_lock(&contexto_global->mutex);
         contexto_global->ejecutando = false;
+        contexto_global->end_error = true;
         pthread_mutex_unlock(&contexto_global->mutex);
+
+        // ✅ Enviar directamente con tarea original
+        enviar_resultado_tarea(contexto_global->conexion_master, tarea, false);
         pthread_exit(NULL);
     }
-    
+
     pthread_mutex_lock(&contexto_global->mutex);
     contexto_global->archivo_actual = file;
     pthread_mutex_unlock(&contexto_global->mutex);
-    
+
     char linea[512];
     int linea_actual = 0;
-    
+
     // Si es una reanudación, avanzar hasta el PC
-    while (linea_actual < contexto_global->program_counter && fgets(linea, sizeof(linea), file) != NULL) {
+    while (linea_actual < contexto_global->program_counter && fgets(linea, sizeof(linea), file) != NULL)
+    {
         linea_actual++;
     }
-    
+
     // Ciclo principal de ejecución
     while (debe_continuar_ejecutando() && fgets(linea, sizeof(linea), file) != NULL)
     {
-        // Actualizar PC antes de ejecutar la instrucción
-        pthread_mutex_lock(&contexto_global->mutex);
-        contexto_global->program_counter = linea_actual;
-        pthread_mutex_unlock(&contexto_global->mutex);
-        
         linea[strcspn(linea, "\r\n")] = '\0';
-        
-        // Ignorar líneas vacías
+
         if (strlen(linea) == 0)
         {
             linea_actual++;
             continue;
         }
-        
+
+        log_info(worker_logger, "Ejecutando [PC=%d]: %s", linea_actual, linea);
+
+        // ✅ Incrementar PC ANTES de ejecutar la instrucción
+        // Así, si se desaloja DURANTE la ejecución, al reanudar saltea esta instrucción
+        pthread_mutex_lock(&contexto_global->mutex);
+        contexto_global->program_counter = linea_actual + 1;  // ← Próxima instrucción
+        pthread_mutex_unlock(&contexto_global->mutex);
+
         char **tokens = string_split(linea, " ");
-        if (tokens)
+        if (!tokens || !tokens[0])
         {
-            int cmd = command_from_string(tokens[0]);
-            
-            log_info(worker_logger, "Ejecutando [PC=%d]: %s", linea_actual, linea);
-            
-            switch (cmd)
+            log_error(worker_logger, "Error al parsear línea en PC=%d: '%s'", linea_actual, linea);
+            if (tokens)
             {
-            case CREATE:
-                handle_create(tokens, contexto_global->conexion_storage, worker_logger);
-                break;
-            case TRUNCATE:
-                handle_truncate(tokens, contexto_global->conexion_storage, worker_logger);
-                break;
-            case WRITE:
-                handle_write(tokens, contexto_global->conexion_storage, worker_logger);
-                break;
-            case READ:
-                handle_read(tokens, contexto_global->conexion_storage, worker_logger);
-                break;
-            case TAG:
-                handle_tag(tokens, contexto_global->conexion_storage, worker_logger);
-                break;
-            case COMMIT:
-                handle_commit(tokens, contexto_global->conexion_storage, worker_logger);
-                break;
-            case FLUSH:
-                handle_flush(tokens, contexto_global->conexion_storage, worker_logger);
-                break;
-            case DELETE:
-                handle_delete(tokens, contexto_global->conexion_storage, worker_logger);
-                break;
-            case END:
-                handle_end(tokens, contexto_global->conexion_storage, worker_logger);
-                pthread_mutex_lock(&contexto_global->mutex);
-                contexto_global->ejecutando = false;
-                pthread_mutex_unlock(&contexto_global->mutex);
-                break;
-            default:
-                log_error(worker_logger, "Comando no reconocido: %s", tokens[0]);
-                break;
+                string_array_destroy(tokens);
             }
-            
-            string_array_destroy(tokens);
+
+            pthread_mutex_lock(&contexto_global->mutex);
+            contexto_global->ejecutando = false;
+            contexto_global->end_error = true;
+            pthread_mutex_unlock(&contexto_global->mutex);
+            goto finalizar_ejecucion;
         }
-        
+
+        int cmd = command_from_string(tokens[0]);
+
+        if (cmd == -1)
+        {
+            log_error(worker_logger, "Comando no reconocido: %s", tokens[0]);
+            string_array_destroy(tokens);
+
+            pthread_mutex_lock(&contexto_global->mutex);
+            contexto_global->ejecutando = false;
+            contexto_global->end_error = true;
+            pthread_mutex_unlock(&contexto_global->mutex);
+            goto finalizar_ejecucion;
+        }
+
+        int result = 0;
+
+        switch (cmd)
+        {
+        case CREATE:
+            result = handle_create(tokens, contexto_global->conexion_storage, worker_logger);
+            break;
+        case TRUNCATE:
+            result = handle_truncate(tokens, contexto_global->conexion_storage, worker_logger);
+            break;
+        case WRITE:
+            result = handle_write(tokens, contexto_global->conexion_storage, worker_logger);
+            break;
+        case READ:
+            result = handle_read(tokens, contexto_global->conexion_storage, worker_logger);
+            break;
+        case TAG:
+            result = handle_tag(tokens, contexto_global->conexion_storage, worker_logger);
+            break;
+        case COMMIT:
+            result = handle_commit(tokens, contexto_global->conexion_storage, worker_logger);
+            break;
+        case FLUSH:
+            result = handle_flush(tokens, contexto_global->conexion_storage, worker_logger);
+            break;
+        case DELETE:
+            result = handle_delete(tokens, contexto_global->conexion_storage, worker_logger);
+            break;
+        case END:
+            result = handle_end(tokens, contexto_global->conexion_storage, worker_logger);
+            pthread_mutex_lock(&contexto_global->mutex);
+            contexto_global->ejecutando = false;
+            contexto_global->end_success = true;
+            pthread_mutex_unlock(&contexto_global->mutex);
+            string_array_destroy(tokens);
+            goto finalizar_ejecucion;
+        }
+
+        string_array_destroy(tokens);
+
+        if (result != 0)
+        {
+            log_error(worker_logger, "Error ejecutando instrucción en PC=%d", linea_actual);
+            pthread_mutex_lock(&contexto_global->mutex);
+            contexto_global->ejecutando = false;
+            contexto_global->end_error = true;
+            pthread_mutex_unlock(&contexto_global->mutex);
+            goto finalizar_ejecucion;
+        }
+
         linea_actual++;
-        
-        // Verificar si debe desalojar antes del delay
-        if (!debe_continuar_ejecutando()) {
+
+        if (!debe_continuar_ejecutando())
+        {
             break;
         }
-        
-        // Delay de procesamiento
+
         usleep(storage_delay * 1000);
     }
-    
+
+finalizar_ejecucion:
     fclose(file);
-    
+
     pthread_mutex_lock(&contexto_global->mutex);
     contexto_global->archivo_actual = NULL;
-    bool fue_desalojado = !contexto_global->ejecutando;
-    bool completado = feof(file) && contexto_global->ejecutando;
+    bool finalizado_ok = contexto_global->end_success;
+    bool finalizado_error = contexto_global->end_error;
+    bool fue_desalojado = !finalizado_ok && !finalizado_error;
     contexto_global->ejecutando = false;
+    log_info(worker_logger, "❌ Contexto: ejecutando = FALSE (ok=%d, error=%d, desalojado=%d)", 
+             finalizado_ok, finalizado_error, fue_desalojado);
     pthread_mutex_unlock(&contexto_global->mutex);
-    
-    if (fue_desalojado)
+
+    // ✅ Actualizar el PC en la tarea original
+    if (finalizado_error)
+    {
+        tarea->PC = linea_actual;
+    }
+
+    if (finalizado_ok)
+    {
+        log_info(worker_logger, "Tarea ID %d completada exitosamente", tarea->Id);
+        log_info(worker_logger, "Enviando resultado exitoso al master...");
+        
+        int resultado = enviar_resultado_tarea(contexto_global->conexion_master, tarea, true);
+        
+        if (resultado != 0)
+        {
+            log_error(worker_logger, "Error al enviar resultado exitoso (código: %d)", resultado);
+        }
+        else
+        {
+            log_info(worker_logger, "✅ Resultado exitoso enviado correctamente");
+        }
+    }
+    else if (finalizado_error)
+    {
+        log_error(worker_logger, "Tarea ID %d finalizada con error en PC: %d", tarea->Id, tarea->PC);
+        log_info(worker_logger, "Enviando resultado con error al master...");
+        
+        int resultado = enviar_resultado_tarea(contexto_global->conexion_master, tarea, false);
+        
+        if (resultado != 0)
+        {
+            log_error(worker_logger, "Error al enviar resultado con error");
+        }
+        else
+        {
+            log_info(worker_logger, "✅ Resultado con error enviado correctamente");
+        }
+    }
+    else if (fue_desalojado)
     {
         log_info(worker_logger, "Tarea ID %d desalojada en PC: %d", tarea->Id, linea_actual);
         enviar_respuesta_desalojo();
     }
-    else if (completado)
-    {
-        log_info(worker_logger, "Tarea ID %d completada exitosamente", tarea->Id);
-        // Enviar notificación de finalización al master
-        int cod_op = PAQUETE;
-        send(contexto_global->conexion_master, &cod_op, sizeof(int), 0);
-    }
-    
+
     pthread_exit(NULL);
 }

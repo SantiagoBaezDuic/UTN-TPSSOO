@@ -31,6 +31,8 @@ enum
 typedef struct {
     pthread_mutex_t mutex;
     bool ejecutando;
+    bool end_success;
+    bool end_error;
     int program_counter;
     t_tarea *tarea_actual;
     int conexion_master;
