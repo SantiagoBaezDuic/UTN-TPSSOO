@@ -9,6 +9,7 @@
 #include <strings.h>
 #include <dirent.h>     // para DIR, opendir(), readdir(), closedir()
 #include <stdbool.h>    // para usar bool, true, false
+#include <openssl/sha.h>
 
 t_config *storage_config = NULL;
 
@@ -435,7 +436,10 @@ void *atender_truncate(void *arg)
     log_info(logger, "TRUNCATE solicitado para %s:%s con nuevo tamaño %d", nombre_archivo, tag, nuevo_tamano);
     // Ruta al metadata del archivo
     char path_metadata[512];
-    snprintf(path_metadata, sizeof(path_metadata),"%s/files/%s/%s/BASE/metadata.config",punto_montaje, nombre_archivo, tag);
+    snprintf(path_metadata, sizeof(path_metadata),"%s/files/%s/%s/metadata.config",punto_montaje, nombre_archivo, tag);
+
+    log_info(logger, "DEBUG: nombre='%s' (len=%d) | tag='%s' (len=%d) | path='%s'",
+          nombre_archivo, nombre_len, tag, tag_len, path_metadata);
 
     t_config *metadata = config_create(path_metadata);
     if (!metadata) {
@@ -450,15 +454,14 @@ void *atender_truncate(void *arg)
     int bloques_actuales = 0;
     while (bloques && bloques[bloques_actuales]) bloques_actuales++;
 
-    int bloques_nuevos = (nuevo_tamano + TAMANIO_BLOQUE - 1) / TAMANIO_BLOQUE;
+    int bloques_nuevos = (nuevo_tamano + TAMANIO_BLOQUE - 1) / TAMANIO_BLOQUE; //CAlculo cantidad de bloques
     log_info(logger, "Bloques actuales: %d | Nuevos: %d", bloques_actuales, bloques_nuevos);
 
     // Crear nuevos bloques lógicos si crece
     if (bloques_nuevos > bloques_actuales) {
         for (int i = bloques_actuales; i < bloques_nuevos; i++) {
             char path_logical[512];
-            snprintf(path_logical, sizeof(path_logical),
-                     "%s/files/%s/BASE/logical_blocks/%06d.dat", punto_montaje, nombre_archivo, i);
+            snprintf(path_logical, sizeof(path_logical), "%s/files/%s/%s/logical_blocks/%06d.dat", punto_montaje, nombre_archivo, tag, i);
 
             char path_block0[512];
             snprintf(path_block0, sizeof(path_block0),
@@ -559,8 +562,112 @@ void *atender_tag(void *arg)
 	t_attend_client_data *data = (t_attend_client_data *)arg;
 	int fd_cliente = data->socket_cliente;
 	t_log *logger = data->logger;
+    
+    int nombre_len;
+    recv(fd_cliente, &nombre_len, sizeof(int), 0);
+    char nombre_archivo[nombre_len + 1];
+    recv(fd_cliente, nombre_archivo, nombre_len, 0);
+    nombre_archivo[nombre_len] = '\0';
+
+    int tag_len_origen;
+    recv(fd_cliente, &tag_len_origen, sizeof(int), 0);
+    char tag_origen[tag_len_origen + 1];
+    recv(fd_cliente, tag_origen, tag_len_origen, 0);
+    tag_origen[tag_len_origen] = '\0';
+    
+    int tag_len_destino;
+    recv(fd_cliente, &tag_len_destino, sizeof(int), 0);
+    char tag_destino[tag_len_destino + 1];
+    recv(fd_cliente, tag_destino, tag_len_destino, 0);
+    tag_destino[tag_len_destino] = '\0';
+
+    log_info(logger, "TAG solicitado para %s: %s -> %s", nombre_archivo, tag_origen, tag_destino);
+
+    char path_org[512], path_dst[512];
+    snprintf(path_org, sizeof(path_org), "%s/files/%s/%s", punto_montaje, nombre_archivo, tag_origen);
+    snprintf(path_dst, sizeof(path_dst), "%s/files/%s/%s", punto_montaje, nombre_archivo, tag_destino);
+
+    mkdir(path_dst, 0755);
+
+    log_info(logger, "Copiando directorio %s -> %s", path_org, path_dst);
+    copiar_directorio(path_org, path_dst, logger);
+
+    char path_meta[512];
+    snprintf(path_meta, sizeof(path_meta), "%s/metadata.config", path_dst);
+
+    t_config *meta = config_create(path_meta);
+    if (meta) {
+        config_set_value(meta, "ESTADO", "WORK_IN_PROGRESS");
+        config_save(meta);
+        config_destroy(meta);
+    } else {
+        log_error(logger, "No se pudo abrir metadata de destino: %s", path_meta);
+        send(fd_cliente, &codigo_error, sizeof(int), 0);
+        goto finalizar;
+    }
+
     send(data->socket_cliente, &codigo, sizeof(int), 0);
-	return;
+finalizar:
+    close(fd_cliente);
+    free(data);
+    return NULL;
+}
+
+void copiar_archivo(const char *src, const char *dst, t_log *logger) {
+    int in = open(src, O_RDONLY);
+    if (in < 0) {
+        log_error(logger, "Error abriendo archivo origen: %s (%s)", src);
+        return;
+    }
+
+    int out = open(dst, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (out < 0) {
+        log_error(logger, "Error creando archivo destino: %s (%s)", dst);
+        close(in);
+        return;
+    }
+
+    char buffer[4096];
+    ssize_t bytes;
+    while ((bytes = read(in, buffer, sizeof(buffer))) > 0) {
+        write(out, buffer, bytes);
+    }
+
+    close(in);
+    close(out);
+}
+
+
+void copiar_directorio(const char *src, const char *dst, t_log *logger) {
+    DIR *dir = opendir(src);
+    if (!dir) {
+        log_error(logger, "Error abriendo directorio origen: %s (%s)", src);
+        return;
+    }
+
+    mkdir(dst, 0755);
+
+    struct dirent *entry;
+    while ((entry = readdir(dir)) != NULL) {
+        if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)
+            continue;
+
+        char path_src[512];
+        char path_dst[512];
+        snprintf(path_src, sizeof(path_src), "%s/%s", src, entry->d_name);
+        snprintf(path_dst, sizeof(path_dst), "%s/%s", dst, entry->d_name);
+
+        struct stat st;
+        stat(path_src, &st);
+
+        if (S_ISDIR(st.st_mode)) {
+            copiar_directorio(path_src, path_dst, logger);
+        } else if (S_ISREG(st.st_mode)) {
+            copiar_archivo(path_src, path_dst, logger);
+        }
+    }
+
+    closedir(dir);
 }
 
 void *atender_commit(void *arg)
@@ -568,8 +675,145 @@ void *atender_commit(void *arg)
 	t_attend_client_data *data = (t_attend_client_data *)arg;
 	int fd_cliente = data->socket_cliente;
 	t_log *logger = data->logger;
-    send(data->socket_cliente, &codigo, sizeof(int), 0);
-	return;
+
+    int len_nombre, len_tag;
+    recv(fd_cliente, &len_nombre, sizeof(int), 0);
+    char nombre[len_nombre + 1];
+    recv(fd_cliente, nombre, len_nombre, 0);
+    nombre[len_nombre] = '\0';
+
+    recv(fd_cliente, &len_tag, sizeof(int), 0);
+    char tag[len_tag + 1];
+    recv(fd_cliente, tag, len_tag, 0);
+    tag[len_tag] = '\0';
+
+    log_info(logger, "COMMIT solicitado para %s:%s", nombre, tag);
+
+    char path_meta[512];
+    snprintf(path_meta, sizeof(path_meta), "%s/files/%s/%s/metadata.config", punto_montaje, nombre, tag);
+    char path_hash_index[512];
+    snprintf(path_hash_index, sizeof(path_hash_index), "%s/blocks_hash_index.config", punto_montaje);
+
+    t_config *meta = config_create(path_meta);
+    if (!meta) {
+        log_error(logger, "No se pudo abrir metadata del tag %s:%s", nombre, tag);
+        send(fd_cliente, &codigo_error, sizeof(int), 0);
+        goto finalizar;
+    }
+
+    char *estado = config_get_string_value(meta, "ESTADO");
+    if (strcmp(estado, "COMMITED") == 0) {
+        log_info(logger, "Tag %s:%s ya se encuentra commitado", nombre, tag);
+        send(fd_cliente, &codigo_success, sizeof(int), 0);
+        config_destroy(meta);
+        goto finalizar;
+    }
+
+    char **bloques = config_get_array_value(meta, "BLOCKS");
+
+    t_config *hash_index = config_create(path_hash_index);
+    if (!hash_index) {
+        log_error(logger, "No se pudo abrir índice global de hashes: %s", path_hash_index);
+        send(fd_cliente, &codigo_error, sizeof(int), 0);
+        config_destroy(meta);
+        goto finalizar;
+    }
+
+    for (int i = 0; bloques && bloques[i]; i++) {
+        int bloque_fisico = atoi(bloques[i]);
+
+        // Ruta al bloque físico real
+        char path_block[512];
+        snprintf(path_block, sizeof(path_block),
+                 "%s/physical_blocks/block%04d.dat", punto_montaje, bloque_fisico);
+
+        // Calcular hash del contenido del bloque
+        char hash[65];  // suficiente para SHA256
+        calcular_hash_archivo(path_block, hash);  // función que te paso abajo
+
+        // Buscar si el hash ya existe en el índice
+        char *bloque_existente = config_get_string_value(hash_index, hash);
+        if (bloque_existente) {
+            int bloque_fisico_existente = atoi(bloque_existente);
+            log_info(logger, "Hash duplicado (%s): reapuntando bloque lógico %d -> físico %d", hash, i, bloque_fisico_existente);
+
+            // Liberar bloque actual si no es el mismo
+            if (bloque_fisico != bloque_fisico_existente) {
+                bitarray_clean_bit(bitmap, bloque_fisico);
+                msync(bitmap_mmap_ptr, bitmap_bytes, MS_SYNC);
+            }
+
+            // Actualizar metadata (reapuntar)
+            char buffer[32];
+            sprintf(buffer, "%d", bloque_fisico_existente);
+            free(bloques[i]);
+            bloques[i] = strdup(buffer);
+        } else {
+            // Nuevo hash → agregarlo al índice
+            char buffer[32];
+            sprintf(buffer, "%d", bloque_fisico);
+            config_set_value(hash_index, hash, buffer);
+            log_info(logger, "Nuevo hash registrado: %s -> bloque %d", hash, bloque_fisico);
+        }
+    }
+
+    config_save(hash_index);
+    config_destroy(hash_index);
+
+    config_set_value(meta, "ESTADO", "COMMITED");
+
+    actualizar_lista_bloques(meta, bloques);
+
+    config_save(meta);
+    config_destroy(meta);
+
+    log_info(logger, "Tag %s:%s confirmado correctamente", nombre, tag);
+    send(fd_cliente, &codigo_success, sizeof(int), 0);
+
+finalizar:
+    close(fd_cliente);
+    free(data);
+    return NULL;
+}
+
+void calcular_hash_archivo(const char *path, char *output_hash) {
+    unsigned char buffer[4096];
+    unsigned char hash[SHA256_DIGEST_LENGTH];
+    SHA256_CTX sha256;
+
+    int file = open(path, O_RDONLY);
+    if (file < 0) return;
+
+    SHA256_Init(&sha256);
+    ssize_t bytes;
+    while ((bytes = read(file, buffer, sizeof(buffer))) > 0)
+        SHA256_Update(&sha256, buffer, bytes);
+    SHA256_Final(hash, &sha256);
+    close(file);
+
+    for (int i = 0; i < SHA256_DIGEST_LENGTH; i++)
+        sprintf(output_hash + (i * 2), "%02x", hash[i]);
+
+    output_hash[64] = 0;
+}
+
+void actualizar_lista_bloques(t_config *meta, char **bloques) {
+    if (!meta || !bloques) return;
+
+    char *lista_bloques = string_new();
+    string_append(&lista_bloques, "[");
+
+    for (int i = 0; bloques[i] != NULL; i++) {
+        string_append(&lista_bloques, bloques[i]);
+        if (bloques[i + 1] != NULL)
+            string_append(&lista_bloques, ",");
+    }
+
+    string_append(&lista_bloques, "]");
+
+    config_set_value(meta, "BLOCKS", lista_bloques);
+
+    free(lista_bloques);
 }
 
 void *atender_flush(void *arg)
