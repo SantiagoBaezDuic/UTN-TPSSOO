@@ -11,19 +11,6 @@
 extern t_log *storage_logger;
 extern t_config *storage_config;
 
-enum
-{
-    CREATE = 20,
-    TRUNCATE = 21,
-    WRITE = 22,
-    READ = 23,
-    TAG = 24,
-    COMMIT = 25,
-    FLUSH = 26,
-    DELETE = 27,
-    END = 28
-}; //Arranco en 20 para no pisar el enum de handshakes (utils.c)
-
 #include <pthread.h>
 #include <stdbool.h>
 

@@ -224,12 +224,39 @@ cleanup:
     return 0;
 }
 
-int handle_create(char **tokens, int conexion_storage, t_log *worker_logger)
-{
-    // Implementación de la función handle_create
-    log_info(worker_logger, "Ejecutando CREATE");
-    return 0; // Retornar un valor adecuado
-};
+int handle_create(char **tokens, int conexion_storage, t_log *worker_logger) {
+    if (!tokens[1]) {
+        log_error(worker_logger, "CREATE: Falta parámetro <NOMBRE_FILE>:<TAG>");
+        return -1;
+    }
+
+    char *full_tag = tokens[1];
+
+    t_paquete *paquete = crear_paquete();
+    paquete->codigo_operacion = CREATE; 
+    agregar_a_paquete(paquete, full_tag, strlen(full_tag) + 1);
+    enviar_paquete(paquete, conexion_storage);
+    eliminar_paquete(paquete);
+
+    int respuesta;
+    if (recv(conexion_storage, &respuesta, sizeof(int), MSG_WAITALL) <= 0) {
+        log_error(worker_logger, "CREATE: No se pudo recibir respuesta del Storage");
+        return -1;
+    }
+
+    if (respuesta != 0) {
+        log_error(worker_logger, "CREATE: Error en Storage para %s (respuesta: %d)", full_tag, respuesta);
+        return -1;
+    }
+
+    pthread_mutex_lock(&contexto_global->mutex);
+    int query_id = contexto_global->tarea_actual->Id;
+    pthread_mutex_unlock(&contexto_global->mutex);
+    log_info(worker_logger, "## Query %d: - Instrucción realizada: CREATE", query_id);
+
+    return 0;
+}
+
 int handle_truncate(char **tokens, int conexion_storage, t_log *worker_logger)
 {
     // Implementación de la función handle_truncate
