@@ -257,12 +257,52 @@ int handle_create(char **tokens, int conexion_storage, t_log *worker_logger) {
     return 0;
 }
 
-int handle_truncate(char **tokens, int conexion_storage, t_log *worker_logger)
-{
-    // Implementación de la función handle_truncate
-    log_info(worker_logger, "Ejecutando TRUNCATE");
-    return 0; // Retornar un valor adecuado
-};
+int handle_truncate(char **tokens, int conexion_storage, t_log *worker_logger) {
+    if (!tokens[1] || !tokens[2]) {
+        log_error(worker_logger, "TRUNCATE: Falta parámetro <NOMBRE_FILE>:<TAG> <TAMAÑO>");
+        return -1;
+    }
+
+    char **parts = string_split(tokens[1], ":");
+    if (!parts || !parts[0] || !parts[1]) {
+        log_error(worker_logger, "TRUNCATE: Formato inválido (esperado File:Tag)");
+        if (parts) string_array_destroy(parts);
+        return -1;
+    }
+
+    char *file_tag = tokens[1];
+    char *size_str = tokens[2];
+    int size = atoi(size_str);
+
+    t_paquete *paquete = crear_paquete();
+    paquete->codigo_operacion = TRUNCATE;
+    agregar_a_paquete(paquete, file_tag, strlen(file_tag) + 1);
+    agregar_a_paquete(paquete, &size, sizeof(int));
+    enviar_paquete(paquete, conexion_storage);
+    eliminar_paquete(paquete);
+
+    int respuesta;
+    if (recv(conexion_storage, &respuesta, sizeof(int), MSG_WAITALL) <= 0) {
+        log_error(worker_logger, "TRUNCATE: No se pudo recibir respuesta del Storage");
+        string_array_destroy(parts);
+        return -1;
+    }
+
+    if (respuesta != 0) {
+        log_error(worker_logger, "TRUNCATE: Error en Storage para %s (respuesta: %d)", file_tag, respuesta);
+        string_array_destroy(parts);
+        return -1;
+    }
+
+    pthread_mutex_lock(&contexto_global->mutex);
+    int query_id = contexto_global->tarea_actual->Id;
+    pthread_mutex_unlock(&contexto_global->mutex);
+    log_info(worker_logger, "## Query %d: - Instrucción realizada: TRUNCATE", query_id);
+
+    string_array_destroy(parts);
+    return 0;
+}
+
 int handle_write(char **tokens, int conexion_storage, t_log *worker_logger)
 {
     // Implementación de la función handle_write
@@ -275,12 +315,56 @@ int handle_read(char **tokens, int conexion_storage, t_log *worker_logger)
     log_info(worker_logger, "Ejecutando READ");
     return 0; // Retornar un valor adecuado
 };
-int handle_tag(char **tokens, int conexion_storage, t_log *worker_logger)
-{
-    // Implementación de la función handle_tag
-    log_info(worker_logger, "Ejecutando TAG");
-    return 0; // Retornar un valor adecuado
-};
+
+int handle_tag(char **tokens, int conexion_storage, t_log *worker_logger) {
+    if (!tokens[1] || !tokens[2]) {
+        log_error(worker_logger, "TAG: Faltan parámetros <ORIGEN> <DESTINO>");
+        return -1;
+    }
+
+    char **origen_parts = string_split(tokens[1], ":");
+    char **destino_parts = string_split(tokens[2], ":");
+
+    if (!origen_parts || !origen_parts[0] || !origen_parts[1] ||
+        !destino_parts || !destino_parts[0] || !destino_parts[1]) {
+        log_error(worker_logger, "TAG: Formato inválido. Esperado <File:Tag> <File:Tag>");
+        if (origen_parts) string_array_destroy(origen_parts);
+        if (destino_parts) string_array_destroy(destino_parts);
+        return -1;
+    }
+
+    t_paquete *paquete = crear_paquete();
+    paquete->codigo_operacion = TAG;  
+    agregar_a_paquete(paquete, tokens[1], strlen(tokens[1]) + 1); // origen
+    agregar_a_paquete(paquete, tokens[2], strlen(tokens[2]) + 1); // destino
+    enviar_paquete(paquete, conexion_storage);
+    eliminar_paquete(paquete);
+
+    int respuesta;
+    if (recv(conexion_storage, &respuesta, sizeof(int), MSG_WAITALL) <= 0) {
+        log_error(worker_logger, "TAG: No se pudo recibir respuesta del Storage");
+        string_array_destroy(origen_parts);
+        string_array_destroy(destino_parts);
+        return -1;
+    }
+
+    if (respuesta != 0) {
+        log_error(worker_logger, "TAG: Error en Storage (respuesta: %d)", respuesta);
+        string_array_destroy(origen_parts);
+        string_array_destroy(destino_parts);
+        return -1;
+    }
+
+    pthread_mutex_lock(&contexto_global->mutex);
+    int query_id = contexto_global->tarea_actual->Id;
+    pthread_mutex_unlock(&contexto_global->mutex);
+    log_info(worker_logger, "## Query %d: - Instrucción realizada: TAG", query_id);
+
+    string_array_destroy(origen_parts);
+    string_array_destroy(destino_parts);
+    return 0;
+}
+
 int handle_commit(char **tokens, int conexion_storage, t_log *worker_logger)
 {
     // Implementación de la función handle_commit
