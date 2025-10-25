@@ -1,3 +1,5 @@
+//#define _XOPEN_SOURCE 500
+//#include <ftw.h>
 #include <utils/utils.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -7,9 +9,12 @@
 #include <commons/bitarray.h>
 #include <sys/mman.h>
 #include <strings.h>
-#include <dirent.h>     // para DIR, opendir(), readdir(), closedir()
-#include <stdbool.h>    // para usar bool, true, false
-#include <openssl/sha.h>
+#include <dirent.h>
+#include <stdbool.h>
+#include <commons/crypto.h>
+
+#define HASH_HEX_LENGTH 32
+
 
 t_config *storage_config = NULL;
 
@@ -182,12 +187,13 @@ t_bitarray* crear_bitmap(){
     msync(bitmap_mem, bitmap_bytes, MS_SYNC);//actualizo en disco
 
     //creo el bitmap sobre el mmap
-    t_bitarray* bitmap = bitarray_create_with_mode((char*)bitmap_mem, bitmap_bytes, LSB_FIRST);
+    bitmap = bitarray_create_with_mode((char*)bitmap_mem, bitmap_bytes, LSB_FIRST);
     bitmap_fd = bitmap_file;
-    bitmap_mmap_ptr = bitmap;
+    bitmap_mmap_ptr = bitmap_mem;
 
     //seteo el primer bit en 0
     bitarray_set_bit(bitmap, 0);
+    msync(bitmap_mmap_ptr, bitmap_bytes, MS_ASYNC);
 
     log_info(storage_logger, "Bitmap creado con %d bloques (%zu bytes)", cantidad_bloques, bitmap_bytes);
 
@@ -354,8 +360,8 @@ void *atender_create(void *arg)
 
     crear_file(nombre, tag);
 
-    int codigo_ok = 200;
-    send(fd_cliente, &codigo_ok, sizeof(int), 0);
+    //int codigo_ok = 200;
+    send(fd_cliente, &codigo_success, sizeof(int), 0);
 
     close(fd_cliente);
     free(data);
@@ -544,8 +550,171 @@ void *atender_write(void *arg)
 	t_attend_client_data *data = (t_attend_client_data *)arg;
 	int fd_cliente = data->socket_cliente;
 	t_log *logger = data->logger;
-    send(data->socket_cliente, &codigo, sizeof(int), 0);
-	return;
+
+    int len_nombre, len_tag, nro_bloque, tam_contenido;
+    recv(fd_cliente, &len_nombre, sizeof(int), MSG_WAITALL);
+    char nombre[len_nombre + 1];
+    recv(fd_cliente, nombre, len_nombre, MSG_WAITALL);
+    nombre[len_nombre] = '\0';
+
+    recv(fd_cliente, &len_tag, sizeof(int), MSG_WAITALL);
+    char tag[len_tag + 1];
+    recv(fd_cliente, tag, len_tag, MSG_WAITALL);
+    tag[len_tag] = '\0';
+
+    recv(fd_cliente, &nro_bloque, sizeof(int), MSG_WAITALL);
+    recv(fd_cliente, &tam_contenido, sizeof(int), MSG_WAITALL);
+
+    char *contenido = malloc(tam_contenido + 1);
+    recv(fd_cliente, contenido, tam_contenido, MSG_WAITALL);
+    contenido[tam_contenido] = '\0';
+
+    log_info(logger, "WRITE solicitado: %s:%s - bloque lógico %d - tamaño %d bytes",
+             nombre, tag, nro_bloque, tam_contenido);
+
+    char path_metadata[512];
+    snprintf(path_metadata, sizeof(path_metadata), "%s/files/%s/%s/metadata.config", punto_montaje, nombre, tag);
+
+    char path_logical_dir[512];
+    snprintf(path_logical_dir, sizeof(path_logical_dir), "%s/files/%s/%s/logical_blocks", punto_montaje, nombre, tag);
+
+    t_config *metadata = config_create(path_metadata);
+    if (!metadata) {
+        log_error(logger, "No se pudo abrir metadata de %s:%s", nombre, tag);
+        send(fd_cliente, &codigo_error, sizeof(int), 0);
+        free(contenido);
+        goto finalizar;
+    }
+
+    //verifico el estado
+    char *estado = config_get_string_value(metadata, "ESTADO");
+    if (strcmp(estado, "COMMITED") == 0) {
+        log_error(logger, "Escritura no permitida: %s:%s está COMMITED", nombre, tag);
+        send(fd_cliente, &codigo_error, sizeof(int), 0);
+        config_destroy(metadata);
+        free(contenido);
+        goto finalizar;
+    }
+
+    //obtengl el bloque fisico actual
+    char **bloques = config_get_array_value(metadata, "BLOCKS");
+    int cant_bloques = 0;
+    while (bloques[cant_bloques]) cant_bloques++;
+
+    if (nro_bloque >= cant_bloques) {
+        log_error(logger, "Bloque logico %d fuera de rango (%d)", nro_bloque, cant_bloques);
+        send(fd_cliente, &codigo_error, sizeof(int), 0);
+        config_destroy(metadata);
+        free(contenido);
+        goto finalizar;
+    }
+
+    int bloque_fisico = atoi(bloques[nro_bloque]);
+
+    char path_block_fisico[512];
+    snprintf(path_block_fisico, sizeof(path_block_fisico), "%s/physical_blocks/block%04d.dat", punto_montaje, bloque_fisico);
+
+    char path_logical_block[512];
+    snprintf(path_logical_block, sizeof(path_logical_block), "%s/%06d.dat", path_logical_dir, nro_bloque);
+
+    //verifico si lo usa mas de un tag
+    struct stat st;
+    if (stat(path_block_fisico, &st) == -1) {
+        log_error(logger, "Error leyendo estado del bloque físico %s", path_block_fisico);
+        send(fd_cliente, &codigo_error, sizeof(int), 0);
+        config_destroy(metadata);
+        free(contenido);
+        goto finalizar;
+    }
+
+    bool bloque_unico = (st.st_nlink == 1);
+
+    int bloque_destino = bloque_fisico;
+    if (!bloque_unico) {
+        int cantidad_bloques = FS_SIZE / TAMANIO_BLOQUE;
+        for (int i = 0; i < cantidad_bloques; i++) {
+            if (!bitarray_test_bit(bitmap, i)) {
+                bloque_destino = i;
+                bitarray_set_bit(bitmap, i);
+                msync(bitmap_mmap_ptr, bitmap_bytes, MS_SYNC);
+                log_info(logger, "##<QUERY_ID> - Bloque Físico Reservado - Número de Bloque: %d", i);
+                break;
+            }
+        }
+
+        if (bloque_destino == bloque_fisico) {
+            log_error(logger, "NO hay espacio libre para duplicar bloque");
+            send(fd_cliente, &codigo_error, sizeof(int), 0);
+            config_destroy(metadata);
+            free(contenido);
+            goto finalizar;
+        }
+
+        // creo el nuevo archivo físico
+        char path_block_nuevo[512];
+        snprintf(path_block_nuevo, sizeof(path_block_nuevo), "%s/physical_blocks/block%04d.dat", punto_montaje, bloque_destino);
+
+        int fd_new = open(path_block_nuevo, O_CREAT | O_RDWR | O_TRUNC, 0666);
+        if (fd_new == -1) {
+            log_error(logger, "No se pudo crear %s", path_block_nuevo);
+            send(fd_cliente, &codigo_error, sizeof(int), 0);
+            config_destroy(metadata);
+            free(contenido);
+            goto finalizar;
+        }
+        close(fd_new);
+
+        unlink(path_logical_block);
+        link(path_block_nuevo, path_logical_block);
+        log_info(logger, "##<QUERY_ID> - %s:%s Se agregó el hard link del bloque lógico %d al bloque físico %d",nombre, tag, nro_bloque, bloque_destino);
+    }
+
+    char path_final[512];
+    snprintf(path_final, sizeof(path_final),
+             "%s/physical_blocks/block%04d.dat", punto_montaje, bloque_destino);
+
+    int fd = open(path_final, O_WRONLY | O_TRUNC);
+    if (fd == -1) {
+        log_error(logger, "Error abriendo %s para escritura", path_final);
+        send(fd_cliente, &codigo_error, sizeof(int), 0);
+        config_destroy(metadata);
+        free(contenido);
+        goto finalizar;
+    }
+
+    write(fd, contenido, tam_contenido);
+    fsync(fd);
+    close(fd);
+
+    usleep(retardo_acceso_bloque * 1000);
+
+    log_info(logger, "##<QUERY_ID> - Bloque Lógico Escrito %s:%s - Número de Bloque: %d", nombre, tag, nro_bloque);
+
+    if (bloque_destino != bloque_fisico) {
+        bloques[nro_bloque] = NULL;
+        int fd_meta = open(path_metadata, O_WRONLY | O_TRUNC);
+        if (fd_meta != -1) {
+            int tam = config_get_int_value(metadata, "TAMAÑO");
+            dprintf(fd_meta, "TAMAÑO=%d\nESTADO=%s\nBLOCKS=[", tam, estado);
+            for (int i = 0; i < cant_bloques; i++) {
+                if (i == nro_bloque)
+                    dprintf(fd_meta, "%d", bloque_destino);
+                else
+                    dprintf(fd_meta, "%s", bloques[i]);
+                if (i < cant_bloques - 1) dprintf(fd_meta, ",");
+            }
+            dprintf(fd_meta, "]\n");
+            close(fd_meta);
+        }
+    }
+
+    send(fd_cliente, &codigo_success, sizeof(int), 0);
+	config_destroy(metadata);
+    free(contenido);
+finalizar:
+    close(fd_cliente);
+    free(data);
+    return NULL;
 }
 
 void *atender_read(void *arg)
@@ -553,8 +722,102 @@ void *atender_read(void *arg)
 	t_attend_client_data *data = (t_attend_client_data *)arg;
 	int fd_cliente = data->socket_cliente;
 	t_log *logger = data->logger;
-    send(data->socket_cliente, &codigo, sizeof(int), 0);
-	return;
+
+    int len_nombre, len_tag, nro_bloque, tam_bloque;
+    recv(fd_cliente, &len_nombre, sizeof(int), MSG_WAITALL);
+    char nombre[len_nombre + 1];
+    recv(fd_cliente, nombre, len_nombre, MSG_WAITALL);
+    nombre[len_nombre] = '\0';
+
+    recv(fd_cliente, &len_tag, sizeof(int), MSG_WAITALL);
+    char tag[len_tag + 1];
+    recv(fd_cliente, tag, len_tag, MSG_WAITALL);
+    tag[len_tag] = '\0';
+
+    recv(fd_cliente, &nro_bloque, sizeof(int), MSG_WAITALL);
+    recv(fd_cliente, &tam_bloque, sizeof(int), MSG_WAITALL);
+
+    log_info(logger, "READ solicitado: %s:%s - bloque lógico %d - tamaño %d bytes",nombre, tag, nro_bloque, tam_bloque);
+
+    char path_metadata[512];
+    snprintf(path_metadata, sizeof(path_metadata),
+             "%s/files/%s/%s/metadata.config", punto_montaje, nombre, tag);
+
+    t_config *metadata = config_create(path_metadata);
+    if (!metadata) {
+        log_error(logger, "No se pudo abrir metadata de %s:%s", nombre, tag);
+        send(fd_cliente, &codigo_error, sizeof(int), 0);
+        goto finalizar;
+    }
+
+    char **bloques = config_get_array_value(metadata, "BLOCKS");
+    if (!bloques) {
+        log_error(logger, "No se pudo leer BLOCKS en metadata de %s:%s", nombre, tag);
+        send(fd_cliente, &codigo_error, sizeof(int), 0);
+        config_destroy(metadata);
+        goto finalizar;
+    }
+
+    int cant_bloques = 0;
+    while (bloques[cant_bloques]) cant_bloques++;
+
+    if (nro_bloque >= cant_bloques) {
+        log_error(logger, "Bloque lógico %d fuera de rango (%d)", nro_bloque, cant_bloques);
+        send(fd_cliente, &codigo_error, sizeof(int), 0);
+        config_destroy(metadata);
+        goto finalizar;
+    }
+
+    int bloque_fisico = atoi(bloques[nro_bloque]);
+
+    char path_block[512];
+    snprintf(path_block, sizeof(path_block), "%s/physical_blocks/block%04d.dat", punto_montaje, bloque_fisico);
+
+    //leo el contenido
+    int fd = open(path_block, O_RDONLY);
+    if (fd == -1) {
+        log_error(logger, "No se pudo abrir bloque físico %s", path_block);
+        send(fd_cliente, &codigo_error, sizeof(int), 0);
+        config_destroy(metadata);
+        goto finalizar;
+    }
+
+    char *buffer = malloc(tam_bloque);
+    if (!buffer) {
+        log_error(logger, "No hay memoria para lectura de bloque");
+        close(fd);
+        send(fd_cliente, &codigo_error, sizeof(int), 0);
+        config_destroy(metadata);
+        goto finalizar;
+    }
+
+    ssize_t bytes_read = read(fd, buffer, tam_bloque);
+    close(fd);
+
+    if (bytes_read <= 0) {
+        log_error(logger, "Error leyendo bloque %d (%s)", bloque_fisico, path_block);
+        free(buffer);
+        send(fd_cliente, &codigo_error, sizeof(int), 0);
+        config_destroy(metadata);
+        goto finalizar;
+    }
+
+    usleep(retardo_acceso_bloque * 1000);
+
+    log_info(logger, "##<QUERY_ID> - Bloque Lógico Leído %s:%s - Número de Bloque: %d", nombre, tag, nro_bloque);
+
+    int codigo_ok = codigo_success;
+    send(fd_cliente, &codigo_ok, sizeof(int), 0);
+    send(fd_cliente, &bytes_read, sizeof(int), 0);
+    send(fd_cliente, buffer, bytes_read, 0);
+
+    free(buffer);
+    config_destroy(metadata);
+    //send(data->socket_cliente, &codigo, sizeof(int), 0);
+finalizar:
+    close(fd_cliente);
+    free(data);
+	return NULL;
 }
 
 void *atender_tag(void *arg)
@@ -672,103 +935,168 @@ void copiar_directorio(const char *src, const char *dst, t_log *logger) {
 
 void *atender_commit(void *arg)
 {
-	t_attend_client_data *data = (t_attend_client_data *)arg;
-	int fd_cliente = data->socket_cliente;
-	t_log *logger = data->logger;
+    t_attend_client_data *data = (t_attend_client_data *)arg;
+    int fd_cliente = data->socket_cliente;
+    t_log *logger = data->logger;
 
     int len_nombre, len_tag;
-    recv(fd_cliente, &len_nombre, sizeof(int), 0);
+    recv(fd_cliente, &len_nombre, sizeof(int), MSG_WAITALL);
     char nombre[len_nombre + 1];
-    recv(fd_cliente, nombre, len_nombre, 0);
+    recv(fd_cliente, nombre, len_nombre, MSG_WAITALL);
     nombre[len_nombre] = '\0';
 
-    recv(fd_cliente, &len_tag, sizeof(int), 0);
+    recv(fd_cliente, &len_tag, sizeof(int), MSG_WAITALL);
     char tag[len_tag + 1];
-    recv(fd_cliente, tag, len_tag, 0);
+    recv(fd_cliente, tag, len_tag, MSG_WAITALL);
     tag[len_tag] = '\0';
 
     log_info(logger, "COMMIT solicitado para %s:%s", nombre, tag);
 
-    char path_meta[512];
-    snprintf(path_meta, sizeof(path_meta), "%s/files/%s/%s/metadata.config", punto_montaje, nombre, tag);
-    char path_hash_index[512];
-    snprintf(path_hash_index, sizeof(path_hash_index), "%s/blocks_hash_index.config", punto_montaje);
+    char path_metadata[512];
+    snprintf(path_metadata, sizeof(path_metadata),
+             "%s/files/%s/%s/metadata.config", punto_montaje, nombre, tag);
 
-    t_config *meta = config_create(path_meta);
-    if (!meta) {
+    t_config *metadata = config_create(path_metadata);
+    if (!metadata) {
         log_error(logger, "No se pudo abrir metadata del tag %s:%s", nombre, tag);
         send(fd_cliente, &codigo_error, sizeof(int), 0);
         goto finalizar;
     }
 
-    char *estado = config_get_string_value(meta, "ESTADO");
-    if (strcmp(estado, "COMMITED") == 0) {
+    char *estado = config_get_string_value(metadata, "ESTADO");
+    if (estado && strcmp(estado, "COMMITED") == 0) {
         log_info(logger, "Tag %s:%s ya se encuentra commitado", nombre, tag);
         send(fd_cliente, &codigo_success, sizeof(int), 0);
-        config_destroy(meta);
+        config_destroy(metadata);
         goto finalizar;
     }
 
-    char **bloques = config_get_array_value(meta, "BLOCKS");
+    char **bloques = config_get_array_value(metadata, "BLOCKS");
+    if (!bloques) {
+        log_error(logger, "No se pudo leer BLOCKS de %s:%s", nombre, tag);
+        send(fd_cliente, &codigo_error, sizeof(int), 0);
+        config_destroy(metadata);
+        goto finalizar;
+    }
+
+    int cant_bloques = 0;
+    while (bloques[cant_bloques]) cant_bloques++;
+
+    char **bloques_editables = calloc(cant_bloques + 1, sizeof(char*));
+    if (!bloques_editables) {
+        log_error(logger, "Sin memoria para bloques_editables");
+        send(fd_cliente, &codigo_error, sizeof(int), 0);
+        config_destroy(metadata);
+        goto finalizar;
+    }
+    for (int i = 0; i < cant_bloques; i++) bloques_editables[i] = strdup(bloques[i]);
+
+    char path_hash_index[512];
+    snprintf(path_hash_index, sizeof(path_hash_index),
+             "%s/blocks_hash_index.config", punto_montaje);
 
     t_config *hash_index = config_create(path_hash_index);
     if (!hash_index) {
-        log_error(logger, "No se pudo abrir índice global de hashes: %s", path_hash_index);
+        log_error(logger, "No se pudo abrir %s", path_hash_index);
         send(fd_cliente, &codigo_error, sizeof(int), 0);
-        config_destroy(meta);
+        for (int i = 0; i < cant_bloques; i++) free(bloques_editables[i]);
+        free(bloques_editables);
+        config_destroy(metadata);
         goto finalizar;
     }
+    char path_logical_dir[512];
+    snprintf(path_logical_dir, sizeof(path_logical_dir),
+             "%s/files/%s/%s/logical_blocks", punto_montaje, nombre, tag);
 
-    for (int i = 0; bloques && bloques[i]; i++) {
+    for (int i = 0; i < cant_bloques; i++) {
         int bloque_fisico = atoi(bloques[i]);
 
-        // Ruta al bloque físico real
-        char path_block[512];
-        snprintf(path_block, sizeof(path_block),
+        char path_block_actual[512];
+        snprintf(path_block_actual, sizeof(path_block_actual),
                  "%s/physical_blocks/block%04d.dat", punto_montaje, bloque_fisico);
 
-        // Calcular hash del contenido del bloque
-        char hash[65];  // suficiente para SHA256
-        calcular_hash_archivo(path_block, hash);  // función que te paso abajo
+        char hash[33];
+        if (calcular_hash_archivo_md5(path_block_actual, hash) != 0) {
+            log_error(logger, "Error calculando hash de %s", path_block_actual);
+            continue;
+        }
+        log_info(logger, "Bloque %d hash: %s", bloque_fisico, hash);
 
-        // Buscar si el hash ya existe en el índice
-        char *bloque_existente = config_get_string_value(hash_index, hash);
-        if (bloque_existente) {
-            int bloque_fisico_existente = atoi(bloque_existente);
-            log_info(logger, "Hash duplicado (%s): reapuntando bloque lógico %d -> físico %d", hash, i, bloque_fisico_existente);
+        if (config_has_property(hash_index, hash)) {
+            const char *valor = config_get_string_value(hash_index, hash);
+            int bloque_confirmado = atoi(valor + 5);
 
-            // Liberar bloque actual si no es el mismo
-            if (bloque_fisico != bloque_fisico_existente) {
-                bitarray_clean_bit(bitmap, bloque_fisico);
-                msync(bitmap_mmap_ptr, bitmap_bytes, MS_SYNC);
+            if (bloque_confirmado == bloque_fisico) {
+                continue;
             }
 
-            // Actualizar metadata (reapuntar)
-            char buffer[32];
-            sprintf(buffer, "%d", bloque_fisico_existente);
-            free(bloques[i]);
-            bloques[i] = strdup(buffer);
+            char path_block_confirmado[512];
+            snprintf(path_block_confirmado, sizeof(path_block_confirmado),
+                     "%s/physical_blocks/block%04d.dat", punto_montaje, bloque_confirmado);
+
+            char path_logical_i[512];
+            snprintf(path_logical_i, sizeof(path_logical_i),
+                     "%s/%06d.dat", path_logical_dir, i);
+
+            if (unlink(path_logical_i) == 0) {
+                log_info(logger, "##<QUERY_ID> - %s:%s Se eliminó el hard link del bloque lógico %d al bloque físico %d",
+                         nombre, tag, i, bloque_fisico);
+            } else {
+                log_error(logger, "unlink falló para %s", path_logical_i);
+            }
+
+            if (link(path_block_confirmado, path_logical_i) == 0) {
+                log_info(logger, "##<QUERY_ID> - %s:%s Se agregó el hard link del bloque lógico %d al bloque físico %d",
+                         nombre, tag, i, bloque_confirmado);
+                log_info(logger, "##<QUERY_ID> - %s:%s Bloque Lógico %d se reasigna de %d a %d",
+                         nombre, tag, i, bloque_fisico, bloque_confirmado);
+            } else {
+                log_error(logger, "link(%s -> %s) falló", path_block_confirmado, path_logical_i);
+            }
+
+            free(bloques_editables[i]);
+            char nuevo_num[16];
+            snprintf(nuevo_num, sizeof(nuevo_num), "%d", bloque_confirmado);
+            bloques_editables[i] = strdup(nuevo_num);
+
+            struct stat st;
+            if (stat(path_block_actual, &st) == 0) {
+                if (st.st_nlink == 1 && bloque_fisico != 0) {
+                    bitarray_clean_bit(bitmap, bloque_fisico);
+                    msync(bitmap_mmap_ptr, bitmap_bytes, MS_SYNC);
+                    log_info(logger, "##<QUERY_ID> - Bloque Físico Liberado - Número de Bloque: %d", bloque_fisico);
+                }
+            }
         } else {
-            // Nuevo hash → agregarlo al índice
-            char buffer[32];
-            sprintf(buffer, "%d", bloque_fisico);
-            config_set_value(hash_index, hash, buffer);
-            log_info(logger, "Nuevo hash registrado: %s -> bloque %d", hash, bloque_fisico);
+            char valor_bloque[16];
+            snprintf(valor_bloque, sizeof(valor_bloque), "block%04d", bloque_fisico);
+            config_set_value(hash_index, hash, valor_bloque);
+            log_info(logger, "Hash nuevo agregado al índice: %s=%s", hash, valor_bloque);
         }
     }
 
     config_save(hash_index);
     config_destroy(hash_index);
 
-    config_set_value(meta, "ESTADO", "COMMITED");
+    int tamano = config_get_int_value(metadata, "TAMAÑO");
+    int fd = open(path_metadata, O_WRONLY | O_TRUNC);
+    if (fd != -1) {
+        dprintf(fd, "TAMAÑO=%d\nESTADO=COMMITED\nBLOCKS=[", tamano);
+        for (int i = 0; i < cant_bloques; i++) {
+            dprintf(fd, "%s%s", bloques_editables[i], (i < cant_bloques - 1) ? "," : "");
+        }
+        dprintf(fd, "]\n");
+        close(fd);
+        log_info(logger, "##<QUERY_ID> - Commit de File:Tag %s:%s", nombre, tag);
+    } else {
+        log_error(logger, "No se pudo abrir metadata para escribir COMMITED");
+    }
 
-    actualizar_lista_bloques(meta, bloques);
+    for (int i = 0; i < cant_bloques; i++) free(bloques_editables[i]);
+    free(bloques_editables);
 
-    config_save(meta);
-    config_destroy(meta);
-
-    log_info(logger, "Tag %s:%s confirmado correctamente", nombre, tag);
     send(fd_cliente, &codigo_success, sizeof(int), 0);
+    config_destroy(metadata);
 
 finalizar:
     close(fd_cliente);
@@ -776,25 +1104,36 @@ finalizar:
     return NULL;
 }
 
-void calcular_hash_archivo(const char *path, char *output_hash) {
-    unsigned char buffer[4096];
-    unsigned char hash[SHA256_DIGEST_LENGTH];
-    SHA256_CTX sha256;
 
-    int file = open(path, O_RDONLY);
-    if (file < 0) return;
+int calcular_hash_archivo_md5(const char *path, char *output_hash) {
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return -1;
 
-    SHA256_Init(&sha256);
-    ssize_t bytes;
-    while ((bytes = read(file, buffer, sizeof(buffer))) > 0)
-        SHA256_Update(&sha256, buffer, bytes);
-    SHA256_Final(hash, &sha256);
-    close(file);
+    void *buffer = malloc(TAMANIO_BLOQUE);
+    if (!buffer) {
+        close(fd);
+        return -1;
+    }
 
-    for (int i = 0; i < SHA256_DIGEST_LENGTH; i++)
-        sprintf(output_hash + (i * 2), "%02x", hash[i]);
+    ssize_t bytes_read = read(fd, buffer, TAMANIO_BLOQUE);
+    if (bytes_read <= 0) {
+        free(buffer);
+        close(fd);
+        return -1;
+    }
 
-    output_hash[64] = 0;
+    char *hash = crypto_md5(buffer, (size_t)bytes_read);
+    if (!hash) {
+        free(buffer);
+        close(fd);
+        return -1;
+    }
+
+    strcpy(output_hash, hash);
+    free(hash);
+    free(buffer);
+    close(fd);
+    return 0;
 }
 
 void actualizar_lista_bloques(t_config *meta, char **bloques) {
@@ -825,12 +1164,97 @@ void *atender_flush(void *arg)
 	return;
 }
 
+/*
+int remover_callback(const char *fpath, const structs stat *sb, int typeflag, struct FTW *ftwbuf) {
+    remove(fpath);
+    return 0;
+}
+
+void eliminar_directorio_recursivo(const char *path) {
+    nftw(path, remover_callback, 64, FTW_DEPTH | FTW_PHYS);
+}*/
+
+void eliminar_directorio_recursivo(const char *path) {
+    char comando[600];
+    snprintf(comando, sizeof(comando), "rm -rf %s", path);
+    system(comando);
+}
+
 void *atender_delete(void *arg)
 {
 	t_attend_client_data *data = (t_attend_client_data *)arg;
 	int fd_cliente = data->socket_cliente;
 	t_log *logger = data->logger;
-    send(data->socket_cliente, &codigo, sizeof(int), 0);
+
+    int len_nombre, len_tag;
+    recv(fd_cliente, &len_nombre, sizeof(int), MSG_WAITALL);
+    char nombre[len_nombre + 1];
+    recv(fd_cliente, nombre, len_nombre, MSG_WAITALL);
+    nombre[len_nombre] = '\0';
+
+    recv(fd_cliente, &len_tag, sizeof(int), MSG_WAITALL);
+    char tag[len_tag + 1];
+    recv(fd_cliente, tag, len_tag, MSG_WAITALL);
+    tag[len_tag] = '\0';
+
+    log_info(logger, "DELETE solicitado para %s:%s", nombre, tag);
+
+    char path_tag[512];
+    snprintf(path_tag, sizeof(path_tag), "%s/files/%s/%s", punto_montaje, nombre, tag);
+
+    char path_metadata[512];
+    snprintf(path_metadata, sizeof(path_metadata),
+             "%s/metadata.config", path_tag);
+
+    t_config *metadata = config_create(path_metadata);
+    if (!metadata) {
+        log_error(logger, "No se pudo abrir metadata del tag %s:%s", nombre, tag);
+        send(fd_cliente, &codigo_error, sizeof(int), 0);
+        goto finalizar;
+    }
+
+    char **bloques = config_get_array_value(metadata, "BLOCKS");
+    if (!bloques) {
+        log_error(logger, "No se pudieron leer los bloques del metadata de %s:%s", nombre, tag);
+        send(fd_cliente, &codigo_error, sizeof(int), 0);
+        config_destroy(metadata);
+        goto finalizar;
+    }
+
+     for (int i = 0; bloques[i] != NULL; i++) {
+        int bloque_fisico = atoi(bloques[i]);
+
+        char path_block_fisico[512];
+        snprintf(path_block_fisico, sizeof(path_block_fisico),
+                 "%s/physical_blocks/block%04d.dat", punto_montaje, bloque_fisico);
+
+        struct stat st;
+        if (stat(path_block_fisico, &st) == -1) {
+            log_error(logger, "Error leyendo estado del bloque físico %s", path_block_fisico);
+            continue;
+        }
+
+        if (st.st_nlink == 1 && bloque_fisico != 0) {
+            bitarray_clean_bit(bitmap, bloque_fisico);
+            msync(bitmap_mmap_ptr, bitmap_bytes, MS_SYNC);
+            log_info(logger, "##<QUERY_ID> - Bloque Físico Liberado - Número de Bloque: %d", bloque_fisico);
+        }
+
+        log_info(logger, "##<QUERY_ID> - %s:%s Se eliminó el hard link del bloque lógico %d al bloque físico %d",
+                 nombre, tag, i, bloque_fisico);
+    }
+
+    eliminar_directorio_recursivo(path_tag);
+    log_info(logger, "##<QUERY_ID> - Tag Eliminado %s:%s", nombre, tag);
+
+    config_destroy(metadata);
+    send(fd_cliente, &codigo_success, sizeof(int), 0);
+
+finalizar:
+    close(fd_cliente);
+    free(data);
+    return NULL;
+    //send(data->socket_cliente, &codigo, sizeof(int), 0);
 	return;
 }
 
