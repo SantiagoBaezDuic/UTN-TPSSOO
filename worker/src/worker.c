@@ -377,18 +377,54 @@ int handle_flush(char **tokens, int conexion_storage, t_log *worker_logger)
     log_info(worker_logger, "Ejecutando FLUSH");
     return 0; // Retornar un valor adecuado
 };
+
 int handle_delete(char **tokens, int conexion_storage, t_log *worker_logger)
 {
-    // Implementación de la función handle_delete
-    log_info(worker_logger, "Ejecutando DELETE");
-    return 0; // Retornar un valor adecuado
-};
+    if (!tokens[1]) {
+        log_error(worker_logger, "DELETE: Falta parámetro <NOMBRE_FILE>:<TAG>");
+        return -1;
+    }
+
+    char *full_tag = tokens[1];
+
+    t_paquete *paquete = crear_paquete();
+    paquete->codigo_operacion = DELETE;
+    agregar_a_paquete(paquete, full_tag, strlen(full_tag) + 1);
+    enviar_paquete(paquete, conexion_storage);
+    eliminar_paquete(paquete);
+
+    int respuesta;
+    if (recv(conexion_storage, &respuesta, sizeof(int), MSG_WAITALL) <= 0) {
+        log_error(worker_logger, "DELETE: No se pudo recibir respuesta del Storage");
+        return -1;
+    }
+
+    if (respuesta != 0) {
+        log_error(worker_logger, "DELETE: Error en Storage para %s (respuesta: %d)", full_tag, respuesta);
+        return -1;
+    }
+
+    pthread_mutex_lock(&contexto_global->mutex);
+    int query_id = contexto_global->tarea_actual->Id;
+    pthread_mutex_unlock(&contexto_global->mutex);
+    log_info(worker_logger, "## Query %d: - Instrucción realizada: DELETE", query_id);
+
+    return 0;
+}
+
 int handle_end(char **tokens, int conexion_storage, t_log *worker_logger)
 {
-    // Implementación de la función handle_end
-    log_info(worker_logger, "Ejecutando END");
-    return 0; // Retornar un valor adecuado
-};
+    pthread_mutex_lock(&contexto_global->mutex);
+    int query_id = contexto_global->tarea_actual->Id;
+    pthread_mutex_unlock(&contexto_global->mutex);
+
+    log_info(worker_logger, "## Query %d: - Instrucción realizada: END", query_id);
+
+    int codigo = END;
+    send(contexto_global->conexion_master, &codigo, sizeof(int), 0);
+
+    return 0;
+}
 
 static int command_from_string(const char *s)
 {
