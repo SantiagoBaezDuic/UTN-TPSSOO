@@ -907,6 +907,14 @@ void *hilo_ejecutor(void *arg)
     // Ciclo principal de ejecución
     while (debe_continuar_ejecutando() && fgets(linea, sizeof(linea), file) != NULL)
     {
+        currentInstruction = tarea->pc;
+
+        // Avanzar hasta la línea indicada por el PC
+        for (int i = 0; i < currentInstruction; i++)
+        {
+            fgets(linea, sizeof(linea), file);
+        }
+        
         linea[strcspn(linea, "\r\n")] = '\0';
 
         if (strlen(linea) == 0)

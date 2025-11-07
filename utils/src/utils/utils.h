@@ -27,18 +27,27 @@ typedef enum
 	TAREA,
 } op_code;
 
-enum
+typedef enum
 {
-    CREATE = 20,
-    TRUNCATE = 21,
-    WRITE = 22,
-    READ = 23,
-    TAG = 24,
-    COMMIT = 25,
-    FLUSH = 26,
-    DELETE = 27,
-    END = 28
-}; //Arranco en 20 para no pisar el enum de handshakes (utils.c)
+	QUERY_CONTROL = 0,
+	WORKER = 1,
+	DESALOJO = 2,
+	QUERY_ERROR = 3,
+	QUERY_END = 4,
+} HANDSHAKE;
+
+typedef enum
+{
+	CREATE = 20,
+	TRUNCATE = 21,
+	WRITE = 22,
+	READ = 23,
+	TAG = 24,
+	COMMIT = 25,
+	FLUSH = 26,
+	DELETE = 27,
+	END = 28
+} INSTRUCTIONS; // Arranco en 20 para no pisar el enum de handshakes (utils.c)
 
 typedef struct
 {
@@ -77,8 +86,6 @@ void agregar_a_paquete(t_paquete *paquete, void *valor, int tamanio);
 void enviar_paquete(t_paquete *paquete, int socket_cliente);
 void liberar_conexion(int socket_cliente);
 void eliminar_paquete(t_paquete *paquete);
-
-#endif /* UTILS_H_ */
 
 // parte server
 

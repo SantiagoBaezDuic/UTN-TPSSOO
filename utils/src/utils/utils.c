@@ -11,12 +11,6 @@
 #include <commons/temporal.h>
 #include <pthread.h>
 
-enum
-{
-	QUERY_CONTROL = 0,
-	WORKER = 1
-} HANDSHAKE;
-
 void *serializar_paquete(t_paquete *paquete, int bytes)
 {
 	void *magic = malloc(bytes);
@@ -303,17 +297,36 @@ pthread_mutex_t mutex_queries = PTHREAD_MUTEX_INITIALIZER;
 
 void *aging_thread(t_attend_client_data *arg)
 {
-    if (!arg)
-        return NULL;
-    
-    log_info(arg->logger, "Iniciando aging para la tarea %d con prioridad %d", arg->tarea->Id, arg->tarea->prioridad);
+	t_attend_client_data *data = (t_attend_client_data *)arg;
+	int fd_cliente = data->socket_cliente;
+	t_log *logger = data->logger;
+	t_tarea* solicitud = recibir_tarea(fd_cliente);
+	log_info(logger, "Se conecta un Query Control para Ejecutar la Query %s con prioridad %d id asignado %d nivel de multiprocesamiento %d", solicitud->file_path, solicitud->prioridad, fd_cliente, list_size(data->lista_worker));
+	pthread_mutex_lock(&mutex_tareas);
+	list_add_in_index(data->lista_tareas, 0, solicitud);				   // Agrego la tarea al inicio de la lista
+	list_add_in_index(data->lista_query, 0, (void *)(intptr_t)fd_cliente); // Agrego el socket del query al inicio de la lista
+	pthread_cond_signal(&cond_tareas);
+	pthread_mutex_unlock(&mutex_tareas);
+	char buffer[64];
+	while(1) {
+		int bytes = recv(fd_cliente, buffer, sizeof(buffer), 0);
 
-    if (!arg->tarea || arg->tiempo <= 0)
-    {
-        log_info(arg->logger, "tiempo de aging nulo, no se aplica aging a la tarea");
-        free(arg);
-        return NULL;
-    }
+		if(bytes == 0) {  //bytes = 0 --> cliente cerro conexion
+			pthread_mutex_lock(&mutex_queries);
+			list_remove_element(data->lista_query, (void*)(intptr_t)fd_cliente);
+			pthread_mutex_unlock(&mutex_queries);
+			log_info(logger, "Se desconecta un Query Control. se finaliza la Query %d con prioridad %d. Nivel de multiprocesamiento %d", fd_cliente, solicitud->prioridad, list_size(data->lista_worker));
+			close(fd_cliente); //cierra el socket
+		} 
+		else
+		if(bytes < 0) {  //bytes < 0 --> hubo un error
+			if(errno == EAGAIN  ||  errno == EWOULDBLOCK)  //Si el error es EAGAIN o EWOULDBLOCK, el socket esta en modo no bloqueante --> no hay datos
+			continue;
+		}
+		else {
+			pthread_mutex_lock(&mutex_queries);
+			list_remove_element(data->lista_query, (void*)(intptr_t)fd_cliente);
+			pthread_mutex_unlock(&mutex_queries);
 
     while (1)
     {
@@ -928,6 +941,20 @@ void *algoritmo_aging(t_attend_client_data *arg)
     return NULL;
 }
 // A traves de este hilo, saco tareas de la cola y asigno a los Workers (reparto tareas)
+void *planificador(void *arg)
+{
+    t_attend_client_data *data = (t_attend_client_data *)arg;
+    
+    if (strcmp(data->algoritmo, "FIFO") == 0)
+    {
+        while (1)
+        {
+            pthread_mutex_lock(&mutex_tareas);
+            while (list_size(data->lista_tareas) == 0)
+            {
+                pthread_cond_wait(&cond_tareas, &mutex_tareas);
+            }
+            pthread_mutex_unlock(&mutex_tareas);
 
 void *planificador(void *arg)
 {
