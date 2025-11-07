@@ -297,49 +297,20 @@ pthread_mutex_t mutex_queries = PTHREAD_MUTEX_INITIALIZER;
 
 void *aging_thread(t_attend_client_data *arg)
 {
-	t_attend_client_data *data = (t_attend_client_data *)arg;
-	int fd_cliente = data->socket_cliente;
-	t_log *logger = data->logger;
-	t_tarea* solicitud = recibir_tarea(fd_cliente);
-	log_info(logger, "Se conecta un Query Control para Ejecutar la Query %s con prioridad %d id asignado %d nivel de multiprocesamiento %d", solicitud->file_path, solicitud->prioridad, fd_cliente, list_size(data->lista_worker));
-	pthread_mutex_lock(&mutex_tareas);
-	list_add_in_index(data->lista_tareas, 0, solicitud);				   // Agrego la tarea al inicio de la lista
-	list_add_in_index(data->lista_query, 0, (void *)(intptr_t)fd_cliente); // Agrego el socket del query al inicio de la lista
-	pthread_cond_signal(&cond_tareas);
-	pthread_mutex_unlock(&mutex_tareas);
-	char buffer[64];
-	while(1) {
-		int bytes = recv(fd_cliente, buffer, sizeof(buffer), 0);
-
-		if(bytes == 0) {  //bytes = 0 --> cliente cerro conexion
-			pthread_mutex_lock(&mutex_queries);
-			list_remove_element(data->lista_query, (void*)(intptr_t)fd_cliente);
-			pthread_mutex_unlock(&mutex_queries);
-			log_info(logger, "Se desconecta un Query Control. se finaliza la Query %d con prioridad %d. Nivel de multiprocesamiento %d", fd_cliente, solicitud->prioridad, list_size(data->lista_worker));
-			close(fd_cliente); //cierra el socket
-		} 
-		else
-		if(bytes < 0) {  //bytes < 0 --> hubo un error
-			if(errno == EAGAIN  ||  errno == EWOULDBLOCK)  //Si el error es EAGAIN o EWOULDBLOCK, el socket esta en modo no bloqueante --> no hay datos
-			continue;
-		}
-		else {
-			pthread_mutex_lock(&mutex_queries);
-			list_remove_element(data->lista_query, (void*)(intptr_t)fd_cliente);
-			pthread_mutex_unlock(&mutex_queries);
-
+    t_attend_client_data *data = (t_attend_client_data *)arg;
+    
     while (1)
     {
-        usleep(arg->tiempo * 1000);
+        usleep(data->tiempo * 1000);
 
         pthread_mutex_lock(&mutex_tareas);
         
         // Verificar si la tarea sigue en la lista de tareas pendientes
         bool tarea_encontrada = false;
-        for (int i = 0; i < list_size(arg->lista_tareas); i++)
+        for (int i = 0; i < list_size(data->lista_tareas); i++)
         {
-            t_tarea *t = list_get(arg->lista_tareas, i);
-            if (t && t->Id == arg->tarea->Id)
+            t_tarea *t = list_get(data->lista_tareas, i);
+            if (t && t->Id == data->tarea->Id)
             {
                 tarea_encontrada = true;
                 break;
@@ -350,25 +321,25 @@ void *aging_thread(t_attend_client_data *arg)
         if (!tarea_encontrada)
         {
             pthread_mutex_unlock(&mutex_tareas);
-            log_info(arg->logger, "Aging terminado: tarea %d fue asignada a un worker", arg->tarea->Id);
-            free(arg);
+            log_info(data->logger, "Aging terminado: tarea %d fue asignada a un worker", data->tarea->Id);
+            free(data);
             return NULL;
         }
         
         // Reducir prioridad solo si es > 0
-        if (arg->tarea->prioridad > 0)
+        if (data->tarea->prioridad > 0)
         {
-            arg->tarea->prioridad -= 1;
-            log_info(arg->logger, "nueva prioridad tarea %d es: %d", arg->tarea->Id, arg->tarea->prioridad);
+            data->tarea->prioridad -= 1;
+            log_info(data->logger, "nueva prioridad tarea %d es: %d", data->tarea->Id, data->tarea->prioridad);
         }
         
         pthread_mutex_unlock(&mutex_tareas);
         
         // Si llegó a prioridad 0, terminar
-        if (arg->tarea->prioridad == 0)
+        if (data->tarea->prioridad == 0)
         {
-            log_info(arg->logger, "Aging terminado: tarea %d alcanzó prioridad 0", arg->tarea->Id);
-            free(arg);
+            log_info(data->logger, "Aging terminado: tarea %d alcanzó prioridad 0", data->tarea->Id);
+            free(data);
             return NULL;
         }
     }
@@ -940,22 +911,8 @@ void *algoritmo_aging(t_attend_client_data *arg)
     
     return NULL;
 }
-// A traves de este hilo, saco tareas de la cola y asigno a los Workers (reparto tareas)
-void *planificador(void *arg)
-{
-    t_attend_client_data *data = (t_attend_client_data *)arg;
-    
-    if (strcmp(data->algoritmo, "FIFO") == 0)
-    {
-        while (1)
-        {
-            pthread_mutex_lock(&mutex_tareas);
-            while (list_size(data->lista_tareas) == 0)
-            {
-                pthread_cond_wait(&cond_tareas, &mutex_tareas);
-            }
-            pthread_mutex_unlock(&mutex_tareas);
 
+// A traves de este hilo, saco tareas de la cola y asigno a los Workers (reparto tareas)
 void *planificador(void *arg)
 {
 	t_attend_client_data *data = (t_attend_client_data *)arg;

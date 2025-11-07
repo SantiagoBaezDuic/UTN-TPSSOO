@@ -29,15 +29,6 @@ typedef enum
 
 typedef enum
 {
-	QUERY_CONTROL = 0,
-	WORKER = 1,
-	DESALOJO = 2,
-	QUERY_ERROR = 3,
-	QUERY_END = 4,
-} HANDSHAKE;
-
-typedef enum
-{
 	CREATE = 20,
 	TRUNCATE = 21,
 	WRITE = 22,
@@ -183,3 +174,5 @@ extern pthread_mutex_t mutex_queries;
 extern pthread_cond_t cond_tareas;
 
 int reenviar_resultado_query(int socket_query, int cod_op, t_tarea* tarea);
+
+#endif /* UTILS_H_ */
