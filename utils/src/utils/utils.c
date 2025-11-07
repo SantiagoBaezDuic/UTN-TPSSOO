@@ -459,18 +459,49 @@ void *atender_query(t_attend_client_data *arg)
 // 	return NULL;
 // }
 
-void *atender_worker_storage(void *arg)
+// ✅ Versión por defecto (puede ser sobrescrita por implementaciones específicas en storage.c)
+void *atender_worker_storage_default(void *arg)
 {
 	t_attend_client_data_storage *data = (t_attend_client_data_storage *)arg;
 	int fd_cliente = data->socket_cliente;
 	t_log *logger = data->logger;
-	log_info(logger, "Atendiendo a un nuevo WORKER");
-	log_info(logger, "Tamaño de bloque: %d", data->block_size);
+	
+	// Enviar tamaño de bloque (handshake inicial)
+	log_info(logger, "Atendiendo a un nuevo WORKER - Enviando tamaño de bloque: %d", data->block_size);
 	int bytes = send(fd_cliente, &(data->block_size), sizeof(int), 0);
 	if (bytes == -1)
 	{
 		log_error(logger, "Fallo el envio del tamaño de bloque");
+		close(fd_cliente);
+		free(data);
+		return NULL;
 	}
+	
+	// Loop para procesar operaciones del Worker en la misma conexión
+	log_info(logger, "Worker conectado - esperando operaciones...");
+	
+	while (1)
+	{
+		int cod_op;
+		bytes = recv(fd_cliente, &cod_op, sizeof(int), MSG_WAITALL);
+		
+		if (bytes <= 0)
+		{
+			log_info(logger, "Worker desconectado");
+			break;
+		}
+		
+		log_info(logger, "Worker - Operación recibida: %d - Reenviando al main loop", cod_op);
+		
+		// Reenviar el código de operación al sistema de procesamiento
+		// Esto simula una nueva conexión con el código ya leído
+		// PROBLEMA: Las funciones atender_* esperan recibir el cod_op también
+		// SOLUCIÓN: Necesitamos llamar a las funciones directamente desde storage.c
+		// Por ahora, simplemente logueamos y cerramos
+		log_warning(logger, "Operación %d recibida pero no procesada (implementar en storage.c)", cod_op);
+		break;  // Temporal: salir del loop hasta implementar handlers
+	}
+	
 	close(fd_cliente);
 	free(data);
 	return NULL;
@@ -541,7 +572,9 @@ void *recibir_resultado(void *arg)
 {
     t_attend_client_data_result *data = (t_attend_client_data_result *)arg;
     
+    log_info(data->logger, "Esperando resultado del Worker (socket %d)...", data->socket_cliente);
     int cod_op = recibir_operacion(data->socket_cliente);
+    log_info(data->logger, "Recibido cod_op=%d del Worker", cod_op);
     
     if (cod_op == -1)
     {
@@ -563,12 +596,15 @@ void *recibir_resultado(void *arg)
     // Setear flag INMEDIATAMENTE para evitar race condition
     if (cod_op == PAQUETE || cod_op == MENSAJE)
     {
+        log_info(data->logger, "Tarea completada, marcando flag");
         if (data->tarea_completada) {
             *data->tarea_completada = true;
         }
     }
     
+    log_info(data->logger, "Recibiendo datos de tarea...");
     t_tarea *resultado = recibir_tarea(data->socket_cliente);
+    log_info(data->logger, "Tarea recibida: %p", (void*)resultado);
     
     if (!resultado)
     {
@@ -640,43 +676,34 @@ void *recibir_resultado(void *arg)
             data_aging->tiempo = data->tiempo;
             data_aging->logger = data->logger;
             data_aging->lista_tareas = data->lista_tareas;
-            data_aging->Id = resultado->Id;
-
-            pthread_t thread_aging;
-            pthread_create(&thread_aging, NULL, (void *(*)(void *))aging_thread, data_aging);
-            pthread_detach(thread_aging);
+            data_aging->algoritmo = data->algoritmo;
+            
+            pthread_t hilo_aging;
+            pthread_create(&hilo_aging, NULL, (void *(*)(void *))aging_thread, data_aging);
+            pthread_detach(hilo_aging);
         }
         
-        // Señalizar que hay una nueva tarea disponible
+        // Señalizar que hay una tarea en cola
         pthread_cond_signal(&cond_tareas);
-        
-        // NO cerrar fd_query_control, la tarea se reencoló
-    }
-    else
-    {
-        log_error(data->logger, "Código de operación inesperado del worker: %d", cod_op);
-        close(fd_query_control);
-        liberar_resultado = true;
     }
     
-    liberar_tarea(data->tarea);
-    if (liberar_resultado) {
-        liberar_tarea(resultado);
-    }
-    
-    // ✅ Flag ya fue seteada al principio de la función
-    
+    // Devolver worker a la lista
     pthread_mutex_lock(&mutex_workers);
     list_add(data->lista_worker, (void *)(intptr_t)data->socket_cliente);
-    int total_workers = list_size(data->lista_worker);
     pthread_mutex_unlock(&mutex_workers);
     
-    log_info(data->logger, "Worker vuelve a estar disponible (total: %d)", total_workers);
+    log_info(data->logger, "Worker liberado, workers disponibles: %d", list_size(data->lista_worker));
     
     pthread_cond_signal(&cond_tareas);
     
+    if (liberar_resultado)
+    {
+        liberar_tarea(resultado);
+    }
+    
+    liberar_tarea(data->tarea);
     free(data);
-    // ✅ NO liberar tarea_completada aquí, lo hace desalojo_worker
+    
     return NULL;
 }
 
@@ -1293,6 +1320,7 @@ int enviar_resultado_tarea(int socket_master, t_tarea *tarea, bool exito)
 {
     if (!tarea || !tarea->file_path)
     {
+        printf("[enviar_resultado_tarea] ERROR: tarea o file_path es NULL\n");
         return -1;
     }
 
@@ -1300,46 +1328,72 @@ int enviar_resultado_tarea(int socket_master, t_tarea *tarea, bool exito)
 
     // 1. Enviar código según resultado (PAQUETE o MENSAJE)
     int cod_op = exito ? PAQUETE : MENSAJE;
+    printf("[enviar_resultado_tarea] Enviando cod_op=%d (%s) por socket %d\n", 
+           cod_op, exito ? "PAQUETE" : "MENSAJE", socket_master);
     ret = send(socket_master, &cod_op, sizeof(int), 0);
-    if (ret <= 0)
+    if (ret <= 0) {
+        printf("[enviar_resultado_tarea] ERROR: send cod_op falló (ret=%d, errno=%d)\n", ret, errno);
         return -1;
+    }
 
     // 2. Enviar código TAREA
     int cod_tarea = TAREA;
+    printf("[enviar_resultado_tarea] Enviando cod_tarea=TAREA\n");
     ret = send(socket_master, &cod_tarea, sizeof(int), 0);
-    if (ret <= 0)
+    if (ret <= 0) {
+        printf("[enviar_resultado_tarea] ERROR: send cod_tarea falló (ret=%d, errno=%d)\n", ret, errno);
         return -1;
+    }
 
     // 3. Enviar prioridad
+    printf("[enviar_resultado_tarea] Enviando prioridad=%d\n", tarea->prioridad);
     ret = send(socket_master, &(tarea->prioridad), sizeof(int), 0);
-    if (ret <= 0)
+    if (ret <= 0) {
+        printf("[enviar_resultado_tarea] ERROR: send prioridad falló (ret=%d, errno=%d)\n", ret, errno);
         return -1;
+    }
 
     // 4. Enviar fd_socket
+    printf("[enviar_resultado_tarea] Enviando fd_socket=%d\n", tarea->fd_socket);
     ret = send(socket_master, &(tarea->fd_socket), sizeof(int), 0);
-    if (ret <= 0)
+    if (ret <= 0) {
+        printf("[enviar_resultado_tarea] ERROR: send fd_socket falló (ret=%d, errno=%d)\n", ret, errno);
         return -1;
+    }
 
     // 5. Enviar Id
+    printf("[enviar_resultado_tarea] Enviando Id=%d\n", tarea->Id);
     ret = send(socket_master, &(tarea->Id), sizeof(int), 0);
-    if (ret <= 0)
+    if (ret <= 0) {
+        printf("[enviar_resultado_tarea] ERROR: send Id falló (ret=%d, errno=%d)\n", ret, errno);
         return -1;
+    }
 
     // 6. Enviar PC
+    printf("[enviar_resultado_tarea] Enviando PC=%d\n", tarea->PC);
     ret = send(socket_master, &(tarea->PC), sizeof(int), 0);
-    if (ret <= 0)
+    if (ret <= 0) {
+        printf("[enviar_resultado_tarea] ERROR: send PC falló (ret=%d, errno=%d)\n", ret, errno);
         return -1;
+    }
 
     // 7. Enviar longitud de file_path
     int len = strlen(tarea->file_path) + 1;
+    printf("[enviar_resultado_tarea] Enviando len=%d\n", len);
     ret = send(socket_master, &len, sizeof(int), 0);
-    if (ret <= 0)
+    if (ret <= 0) {
+        printf("[enviar_resultado_tarea] ERROR: send len falló (ret=%d, errno=%d)\n", ret, errno);
         return -1;
+    }
 
     // 8. Enviar file_path
+    printf("[enviar_resultado_tarea] Enviando file_path='%s'\n", tarea->file_path);
     ret = send(socket_master, tarea->file_path, len, 0);
-    if (ret <= 0)
+    if (ret <= 0) {
+        printf("[enviar_resultado_tarea] ERROR: send file_path falló (ret=%d, errno=%d)\n", ret, errno);
         return -1;
+    }
 
+    printf("[enviar_resultado_tarea] ✅ Resultado enviado exitosamente\n");
     return 0;
 }
