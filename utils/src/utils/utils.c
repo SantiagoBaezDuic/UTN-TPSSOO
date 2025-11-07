@@ -305,6 +305,15 @@ void *aging_thread(t_attend_client_data *arg)
 
         pthread_mutex_lock(&mutex_tareas);
         
+        // Si no hay tareas pendientes, terminar el aging
+        if (list_size(data->lista_tareas) == 0)
+        {
+            pthread_mutex_unlock(&mutex_tareas);
+            log_info(data->logger, "Aging terminado: no hay tareas pendientes");
+            free(data);
+            return NULL;
+        }
+        
         // Verificar si la tarea sigue en la lista de tareas pendientes
         bool tarea_encontrada = false;
         for (int i = 0; i < list_size(data->lista_tareas); i++)

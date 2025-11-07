@@ -1,4 +1,6 @@
 #include "paginacion.h"
+#include "memoria.h"
+#include "worker.h"
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -62,7 +64,35 @@ entrada_pagina_t* buscar_pagina_en_memoria(char* nombre_archivo, int numero_pagi
     return NULL;
 }
 
-void destruir_tabla_paginas(void) {
+void eliminar_tabla_archivo(char* nombre_archivo) {
+    if (!tablas_paginas) {
+        return;
+    }
+    
+    // ✅ Primero obtener la tabla para liberar su contenido
+    t_list* tabla = dictionary_get(tablas_paginas, nombre_archivo);
+    
+    if (tabla) {
+        // Liberar todas las entradas de página y los marcos asociados
+        for (int i = 0; i < list_size(tabla); i++) {
+            entrada_pagina_t* entrada = list_get(tabla, i);
+            if (entrada) {
+                // Liberar el marco de memoria si la página está presente
+                if (entrada->presente && memoria_worker) {
+                    liberar_marco(memoria_worker, entrada->marco);
+                }
+                free(entrada->nombre_archivo);
+                free(entrada);
+            }
+        }
+        list_destroy(tabla);
+        
+        // ✅ Luego remover del diccionario (esto no devuelve la clave)
+        dictionary_remove(tablas_paginas, nombre_archivo);
+    }
+}
+
+void destruir_tablas_paginas(void) {
     if (!tablas_paginas) {
         return;
     }
@@ -84,7 +114,7 @@ void destruir_tabla_paginas(void) {
         free(key);
     }
     
-    dictionary_iterator(tablas_paginas, (void*)destruir_tabla);
+    dictionary_iterator(tablas_paginas, destruir_tabla);
     dictionary_destroy(tablas_paginas);
     tablas_paginas = NULL;
 }

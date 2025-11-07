@@ -1,6 +1,8 @@
 #include "worker.h"
 #include "reemplazo.h"
 #include <commons/string.h>
+#include <sys/select.h>
+#include <sys/time.h>
 
 // Definición de variables globales
 char *ip_master;
@@ -218,7 +220,7 @@ cleanup:
     }
     
     destruir_reemplazo();
-    destruir_tabla_paginas();
+    destruir_tablas_paginas();
     liberar_conexion(conexion_master);
     liberar_conexion(conexion_storage);
     log_destroy(worker_logger);
@@ -229,17 +231,10 @@ cleanup:
 
 //aux para flush
 int flush_file_tag(char* file_tag, int conexion_storage, t_log* logger) {
-    char **parts = string_split(file_tag, ":");
-    if (!parts || !parts[0]) {
-        if (parts) string_array_destroy(parts);
-        return -1;
-    }
-    
-    char* nombre_archivo = parts[0];
-    t_list* tabla = obtener_tabla(nombre_archivo);
+    // ✅ Usar file_tag completo directamente
+    t_list* tabla = obtener_tabla(file_tag);
     
     if (!tabla) {
-        string_array_destroy(parts);
         return 0; // No hay nada que hacer
     }
     
@@ -251,13 +246,11 @@ int flush_file_tag(char* file_tag, int conexion_storage, t_log* logger) {
             if (flush_pagina_a_storage(pagina, conexion_storage) != 0) {
                 log_error(logger, "Error al hacer flush de página %d del archivo %s", 
                          pagina->numero_pagina, file_tag);
-                string_array_destroy(parts);
                 return -1;
             }
         }
     }
     
-    string_array_destroy(parts);
     return 0;
 }
 
@@ -361,11 +354,9 @@ int handle_write(char **tokens, int conexion_storage, t_log *worker_logger) {
         return -1;
     }
     
-    char* nombre_archivo = parts[0];
-    
-    // ✅ Crear tabla de páginas si no existe
-    if (!obtener_tabla(nombre_archivo)) {
-        crear_tabla_para_archivo(nombre_archivo);
+    // ✅ Crear tabla de páginas si no existe (usar file_tag completo)
+    if (!obtener_tabla(file_tag)) {
+        crear_tabla_para_archivo(file_tag);
     }
     
     // ✅ Calcular páginas necesarias
@@ -383,11 +374,11 @@ int handle_write(char **tokens, int conexion_storage, t_log *worker_logger) {
             bytes_a_escribir = tamanio_contenido - bytes_escritos;
         }
         
-        // ✅ Buscar página en memoria
-        entrada_pagina_t* pagina = buscar_pagina_en_memoria(nombre_archivo, numero_pagina);
+        // ✅ Buscar página en memoria (usar file_tag completo)
+        entrada_pagina_t* pagina = buscar_pagina_en_memoria(file_tag, numero_pagina);
         
         if (!pagina) {
-            // ✅ Página no presente: cargar desde Storage
+            // ✅ Página no presente: cargar desde Storage o crear vacía
             
             // 1. Obtener marco libre o desalojar
             int marco = obtener_marco_libre(memoria_worker);
@@ -412,22 +403,41 @@ int handle_write(char **tokens, int conexion_storage, t_log *worker_logger) {
                 }
             }
             
-            // 2. Solicitar página al Storage
-            int cod_op = READ;
-            send(conexion_storage, &cod_op, sizeof(int), 0);
-            
-            int len_file = strlen(file_tag) + 1;
-            send(conexion_storage, &len_file, sizeof(int), 0);
-            send(conexion_storage, file_tag, len_file, 0);
-            send(conexion_storage, &numero_pagina, sizeof(int), 0);
-            
-            // 3. Recibir contenido
+            // 2. Inicializar marco con ceros
             void* direccion_marco = memoria_worker->espacio_usuario + (marco * tamanio_pagina);
-            recv(conexion_storage, direccion_marco, tamanio_pagina, MSG_WAITALL);
+            memset(direccion_marco, 0, tamanio_pagina);
             
-            // 4. Crear entrada en tabla de páginas
+            // 3. Determinar si necesitamos leer el contenido anterior del Storage
+            // Solo necesitamos leer si:
+            //   - El WRITE no empieza al inicio de la página (offset_pagina != 0), O
+            //   - El WRITE no cubre toda la página (bytes_a_escribir < tamanio_pagina)
+            // Esto preserva el contenido anterior que no será sobrescrito
+            bool necesita_leer = (offset_pagina != 0) || (bytes_a_escribir < tamanio_pagina);
+            
+            if (necesita_leer) {
+                log_info(worker_logger, "WRITE: Cargando página %d de %s desde Storage (offset=%d, bytes_a_escribir=%d)",
+                         numero_pagina, file_tag, offset_pagina, bytes_a_escribir);
+                
+                // Solicitar página al Storage
+                int cod_op = READ;
+                send(conexion_storage, &cod_op, sizeof(int), 0);
+                
+                int len_file = strlen(file_tag) + 1;
+                send(conexion_storage, &len_file, sizeof(int), 0);
+                send(conexion_storage, file_tag, len_file, 0);
+                send(conexion_storage, &numero_pagina, sizeof(int), 0);
+                
+                // Recibir contenido
+                recv(conexion_storage, direccion_marco, tamanio_pagina, MSG_WAITALL);
+                log_info(worker_logger, "WRITE: Página %d cargada desde Storage", numero_pagina);
+            } else {
+                log_info(worker_logger, "WRITE: Página %d de %s inicializada en ceros (sin READ del Storage)",
+                         numero_pagina, file_tag);
+            }
+            
+            // 4. Crear entrada en tabla de páginas (usar file_tag completo)
             pagina = crear_entrada_pagina(numero_pagina, marco, file_tag);
-            t_list* tabla = obtener_tabla(nombre_archivo);
+            t_list* tabla = obtener_tabla(file_tag);
             list_add(tabla, pagina);
             list_add(paginas_en_memoria, pagina);
         }
@@ -472,8 +482,6 @@ int handle_read(char **tokens, int conexion_storage, t_log *worker_logger) {
         return -1;
     }
     
-    char* nombre_archivo = parts[0];
-    
     // ✅ Buffer para acumular lo leído
     char* buffer_lectura = malloc(tamanio_lectura + 1);
     memset(buffer_lectura, 0, tamanio_lectura + 1);
@@ -492,7 +500,8 @@ int handle_read(char **tokens, int conexion_storage, t_log *worker_logger) {
             bytes_a_leer = tamanio_lectura - bytes_leidos;
         }
         
-        entrada_pagina_t* pagina = buscar_pagina_en_memoria(nombre_archivo, numero_pagina);
+        // ✅ Buscar página en memoria (usar file_tag completo)
+        entrada_pagina_t* pagina = buscar_pagina_en_memoria(file_tag, numero_pagina);
         
         if (!pagina) {
             // ✅ Cargar página desde Storage (similar a WRITE)
@@ -516,6 +525,8 @@ int handle_read(char **tokens, int conexion_storage, t_log *worker_logger) {
             }
             
             // Solicitar al Storage
+            log_info(worker_logger, "READ: Solicitando página %d de %s al Storage", numero_pagina, file_tag);
+            
             int cod_op = READ;
             send(conexion_storage, &cod_op, sizeof(int), 0);
             
@@ -527,8 +538,11 @@ int handle_read(char **tokens, int conexion_storage, t_log *worker_logger) {
             void* direccion_marco = memoria_worker->espacio_usuario + (marco * tamanio_pagina);
             recv(conexion_storage, direccion_marco, tamanio_pagina, MSG_WAITALL);
             
+            log_info(worker_logger, "READ: Página %d recibida del Storage", numero_pagina);
+            
+            // ✅ Crear entrada y agregar a tabla (usar file_tag completo)
             pagina = crear_entrada_pagina(numero_pagina, marco, file_tag);
-            t_list* tabla = obtener_tabla(nombre_archivo);
+            t_list* tabla = obtener_tabla(file_tag);
             list_add(tabla, pagina);
             list_add(paginas_en_memoria, pagina);
         }
@@ -543,15 +557,12 @@ int handle_read(char **tokens, int conexion_storage, t_log *worker_logger) {
         bytes_leidos += bytes_a_leer;
     }
     
-    // ✅ Enviar resultado al Master
-    int cod_op = PAQUETE;
-    send(contexto_global->conexion_master, &cod_op, sizeof(int), 0);
-    send(contexto_global->conexion_master, &tamanio_lectura, sizeof(int), 0);
-    send(contexto_global->conexion_master, buffer_lectura, tamanio_lectura, 0);
-    
     pthread_mutex_lock(&contexto_global->mutex);
     int query_id = contexto_global->tarea_actual->Id;
     pthread_mutex_unlock(&contexto_global->mutex);
+    
+    // ✅ Log del contenido leído
+    log_info(worker_logger, "READ: Contenido leído (%d bytes): '%.*s'", tamanio_lectura, tamanio_lectura, buffer_lectura);
     
     log_info(worker_logger, "## Query %d: - Instrucción realizada: READ %s %d %d bytes", 
              query_id, file_tag, dir_base, tamanio_lectura);
@@ -598,6 +609,21 @@ int handle_tag(char **tokens, int conexion_storage, t_log *worker_logger) {
         string_array_destroy(origen_parts);
         string_array_destroy(destino_parts);
         return -1;
+    }
+
+    // ✅ Después de TAG, invalidar páginas del archivo origen en memoria
+    // porque ahora son dos archivos independientes en Storage
+    t_list* tabla_origen = obtener_tabla(tokens[1]);
+    if (tabla_origen) {
+        for (int i = 0; i < list_size(tabla_origen); i++) {
+            entrada_pagina_t* pagina = list_get(tabla_origen, i);
+            if (pagina && pagina->presente) {
+                // Liberar el marco
+                liberar_marco(memoria_worker, pagina->marco);
+                pagina->presente = 0;
+                list_remove_element(paginas_en_memoria, pagina);
+            }
+        }
     }
 
     pthread_mutex_lock(&contexto_global->mutex);
@@ -700,6 +726,9 @@ int handle_delete(char **tokens, int conexion_storage, t_log *worker_logger)
         return -1;
     }
 
+    // Eliminar la tabla de páginas del archivo borrado
+    eliminar_tabla_archivo(full_tag);
+
     pthread_mutex_lock(&contexto_global->mutex);
     int query_id = contexto_global->tarea_actual->Id;
     pthread_mutex_unlock(&contexto_global->mutex);
@@ -716,8 +745,8 @@ int handle_end(char **tokens, int conexion_storage, t_log *worker_logger)
 
     log_info(worker_logger, "## Query %d: - Instrucción realizada: END", query_id);
 
-    int codigo = END;
-    send(contexto_global->conexion_master, &codigo, sizeof(int), 0);
+    // ✅ NO enviar nada al Master - END es solo una marca local
+    // El resultado se enviará al finalizar la ejecución completa
 
     return 0;
 }
@@ -841,6 +870,29 @@ void *hilo_escucha_master(void *arg)
     
     while (contexto_global->ejecutando)  // ✅ Solo mientras se ejecuta una tarea
     {
+        // ✅ Usar select() con timeout para evitar bloqueo indefinido
+        fd_set readfds;
+        struct timeval timeout;
+        
+        FD_ZERO(&readfds);
+        FD_SET(contexto_global->conexion_master, &readfds);
+        
+        timeout.tv_sec = 1;  // 1 segundo de timeout
+        timeout.tv_usec = 0;
+        
+        int activity = select(contexto_global->conexion_master + 1, &readfds, NULL, NULL, &timeout);
+        
+        if (activity < 0) {
+            log_error(worker_logger, "Error en select() del hilo de escucha");
+            break;
+        }
+        
+        if (activity == 0) {
+            // Timeout - no hay datos, continuar esperando
+            continue;
+        }
+        
+        // Hay datos disponibles para leer
         int cod_op = recibir_operacion(contexto_global->conexion_master);
         
         log_info(worker_logger, "📨 Hilo escucha recibió código de operación: %d", cod_op);
@@ -854,7 +906,7 @@ void *hilo_escucha_master(void *arg)
             break;
 
         case -1:
-            log_error(worker_logger, "Error al recibir operación en escucha");
+            log_error(worker_logger, "Conexión con Master cerrada en hilo de escucha");
             pthread_exit(NULL);
             break;
 

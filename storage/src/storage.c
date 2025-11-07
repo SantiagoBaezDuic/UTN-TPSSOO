@@ -11,7 +11,8 @@
 #include <strings.h>
 #include <dirent.h>
 #include <stdbool.h>
-#include <commons/crypto.h>
+#include <commons/string.h>
+#include <openssl/md5.h>
 
 #define HASH_HEX_LENGTH 32
 
@@ -42,7 +43,7 @@ void* bitmap_mmap_ptr = NULL;
 size_t bitmap_bytes = 0;
 int bitmap_fd = -1;
 int codigo = 200;
-int codigo_success = 200;
+int codigo_success = 0;     // ✅ Cambiar a 0 para que Worker lo interprete como éxito
 int codigo_error = 500;
 
 
@@ -340,30 +341,66 @@ void *atender_create(void *arg)
     int fd_cliente = data->socket_cliente;
     t_log *logger = data->logger;
 
-    log_info(logger, "CREATE recibido");
+    log_info(logger, "CREATE recibido - parseando paquete");
 
-    int len_nombre, len_tag;
-    char nombre[256];
-    char tag[256];
+    // El Worker envió: [codigo_op ya leído][buffer_size][len][string]
+    // Leer buffer_size
+    int buffer_size;
+    if (recv(fd_cliente, &buffer_size, sizeof(int), MSG_WAITALL) <= 0) {
+        log_error(logger, "CREATE: Error al recibir buffer_size");
+        send(fd_cliente, &codigo_error, sizeof(int), 0);
+        free(data);
+        return NULL;
+    }
 
-    // Recibo longitud y nombre
-    recv(fd_cliente, &len_nombre, sizeof(int), MSG_WAITALL);
-    if (len_nombre > sizeof(nombre)) len_nombre = sizeof(nombre);
-    recv(fd_cliente, nombre, len_nombre, MSG_WAITALL);
+    log_info(logger, "CREATE: buffer_size = %d", buffer_size);
 
-    // Recibo longitud y tag
-    recv(fd_cliente, &len_tag, sizeof(int), MSG_WAITALL);
-    if (len_tag > sizeof(tag)) len_tag = sizeof(tag);
-    recv(fd_cliente, tag, len_tag, MSG_WAITALL);
+    // Leer el buffer completo
+    void* buffer = malloc(buffer_size);
+    if (recv(fd_cliente, buffer, buffer_size, MSG_WAITALL) <= 0) {
+        log_error(logger, "CREATE: Error al recibir buffer");
+        send(fd_cliente, &codigo_error, sizeof(int), 0);
+        free(buffer);
+        free(data);
+        return NULL;
+    }
+
+    // Parsear: [len][file_tag_completo] ej: "MATERIAS:BASE"
+    int desplazamiento = 0;
+    int len_file_tag;
+    memcpy(&len_file_tag, buffer + desplazamiento, sizeof(int));
+    desplazamiento += sizeof(int);
+
+    char file_tag[256];
+    memcpy(file_tag, buffer + desplazamiento, len_file_tag);
+    file_tag[len_file_tag] = '\0';
+
+    log_info(logger, "CREATE: file_tag recibido = '%s'", file_tag);
+
+    // Separar file:tag usando split
+    char **parts = string_split(file_tag, ":");
+    if (!parts || !parts[0] || !parts[1]) {
+        log_error(logger, "CREATE: Formato inválido en file:tag = '%s'", file_tag);
+        send(fd_cliente, &codigo_error, sizeof(int), 0);
+        free(buffer);
+        free(data);
+        if (parts) string_array_destroy(parts);
+        return NULL;
+    }
+
+    char* nombre = parts[0];
+    char* tag = parts[1];
 
     log_info(logger, "CREATE solicitado para el archivo: %s, tag: %s", nombre, tag);
 
     crear_file(nombre, tag);
 
-    //int codigo_ok = 200;
     send(fd_cliente, &codigo_success, sizeof(int), 0);
 
-    close(fd_cliente);
+    log_info(logger, "CREATE completado: %s:%s", nombre, tag);
+
+    string_array_destroy(parts);
+    free(buffer);
     free(data);
     return NULL;
 }
@@ -422,30 +459,72 @@ void *atender_truncate(void *arg)
     int fd_cliente = data->socket_cliente;
     t_log *logger = data->logger;
 
-    int nombre_len;
-    recv(fd_cliente, &nombre_len, sizeof(int), 0);
+    log_info(logger, "TRUNCATE recibido - parseando paquete");
 
-    char nombre_archivo[nombre_len + 1];
-    recv(fd_cliente, nombre_archivo, nombre_len, 0);
-    nombre_archivo[nombre_len] = '\0';
+    // Recibir tamaño del buffer
+    int buffer_size;
+    if (recv(fd_cliente, &buffer_size, sizeof(int), MSG_WAITALL) <= 0) {
+        log_error(logger, "TRUNCATE: Error al recibir buffer_size");
+        free(data);
+        return NULL;
+    }
 
-    int tag_len;
-    recv(fd_cliente, &tag_len, sizeof(int), 0);
+    log_info(logger, "TRUNCATE: buffer_size = %d", buffer_size);
 
-    char tag[tag_len + 1];
-    recv(fd_cliente, tag, tag_len, 0);
-    tag[tag_len] = '\0';
+    // Recibir buffer completo
+    void* buffer = malloc(buffer_size);
+    if (recv(fd_cliente, buffer, buffer_size, MSG_WAITALL) <= 0) {
+        log_error(logger, "TRUNCATE: Error al recibir buffer");
+        free(buffer);
+        free(data);
+        return NULL;
+    }
+
+    // Parsear buffer: [len1][file_tag][len2][size]
+    int desplazamiento = 0;
+
+    // 1. Leer file_tag
+    int len_file_tag;
+    memcpy(&len_file_tag, buffer + desplazamiento, sizeof(int));
+    desplazamiento += sizeof(int);
+
+    char* file_tag = malloc(len_file_tag);
+    memcpy(file_tag, buffer + desplazamiento, len_file_tag);
+    desplazamiento += len_file_tag;
+
+    log_info(logger, "TRUNCATE: file_tag recibido = '%s'", file_tag);
+
+    // 2. Leer size
+    int len_size;
+    memcpy(&len_size, buffer + desplazamiento, sizeof(int));
+    desplazamiento += sizeof(int);
 
     int nuevo_tamano;
-    recv(fd_cliente, &nuevo_tamano, sizeof(int), 0);
+    memcpy(&nuevo_tamano, buffer + desplazamiento, sizeof(int));
+
+    // Separar file_tag en nombre y tag
+    char **parts = string_split(file_tag, ":");
+    if (!parts || !parts[0] || !parts[1]) {
+        log_error(logger, "TRUNCATE: Formato inválido en FILE:TAG");
+        if (parts) string_array_destroy(parts);
+        free(file_tag);
+        free(buffer);
+        send(fd_cliente, &codigo_error, sizeof(int), 0);
+        free(data);
+        return NULL;
+    }
+
+    char* nombre_archivo = parts[0];
+    char* tag = parts[1];
 
     log_info(logger, "TRUNCATE solicitado para %s:%s con nuevo tamaño %d", nombre_archivo, tag, nuevo_tamano);
+    
     // Ruta al metadata del archivo
     char path_metadata[512];
     snprintf(path_metadata, sizeof(path_metadata),"%s/files/%s/%s/metadata.config",punto_montaje, nombre_archivo, tag);
 
-    log_info(logger, "DEBUG: nombre='%s' (len=%d) | tag='%s' (len=%d) | path='%s'",
-          nombre_archivo, nombre_len, tag, tag_len, path_metadata);
+    log_info(logger, "DEBUG: nombre='%s' | tag='%s' | path='%s'",
+          nombre_archivo, tag, path_metadata);
 
     t_config *metadata = config_create(path_metadata);
     if (!metadata) {
@@ -539,7 +618,12 @@ void *atender_truncate(void *arg)
     send(fd_cliente, &codigo_success, sizeof(int), 0);
 
 finalizar:
-    close(fd_cliente);
+    // Liberar memoria
+    if (parts) string_array_destroy(parts);
+    free(file_tag);
+    free(buffer);
+    // NO cerrar - manejado por atender_worker_storage
+    // close(fd_cliente);
     free(data);
     return NULL;
 }
@@ -551,26 +635,38 @@ void *atender_write(void *arg)
 	int fd_cliente = data->socket_cliente;
 	t_log *logger = data->logger;
 
-    int len_nombre, len_tag, nro_bloque, tam_contenido;
-    recv(fd_cliente, &len_nombre, sizeof(int), MSG_WAITALL);
-    char nombre[len_nombre + 1];
-    recv(fd_cliente, nombre, len_nombre, MSG_WAITALL);
-    nombre[len_nombre] = '\0';
+    // Worker envía: [len_file][file_tag][nro_bloque][contenido(TAMANIO_BLOQUE)]
+    int len_file_tag;
+    recv(fd_cliente, &len_file_tag, sizeof(int), MSG_WAITALL);
+    
+    char* file_tag = malloc(len_file_tag);
+    recv(fd_cliente, file_tag, len_file_tag, MSG_WAITALL);
 
-    recv(fd_cliente, &len_tag, sizeof(int), MSG_WAITALL);
-    char tag[len_tag + 1];
-    recv(fd_cliente, tag, len_tag, MSG_WAITALL);
-    tag[len_tag] = '\0';
-
+    int nro_bloque;
     recv(fd_cliente, &nro_bloque, sizeof(int), MSG_WAITALL);
-    recv(fd_cliente, &tam_contenido, sizeof(int), MSG_WAITALL);
 
-    char *contenido = malloc(tam_contenido + 1);
-    recv(fd_cliente, contenido, tam_contenido, MSG_WAITALL);
-    contenido[tam_contenido] = '\0';
+    char *contenido = malloc(TAMANIO_BLOQUE);
+    recv(fd_cliente, contenido, TAMANIO_BLOQUE, MSG_WAITALL);
 
-    log_info(logger, "WRITE solicitado: %s:%s - bloque lógico %d - tamaño %d bytes",
-             nombre, tag, nro_bloque, tam_contenido);
+    log_info(logger, "WRITE solicitado: %s - bloque lógico %d", file_tag, nro_bloque);
+
+    // Parsear file_tag en nombre:tag
+    char **parts = string_split(file_tag, ":");
+    if (!parts || !parts[0] || !parts[1]) {
+        log_error(logger, "WRITE: Formato inválido en FILE:TAG");
+        if (parts) string_array_destroy(parts);
+        free(file_tag);
+        free(contenido);
+        send(fd_cliente, &codigo_error, sizeof(int), 0);
+        free(data);
+        return NULL;
+    }
+
+    char* nombre = parts[0];
+    char* tag = parts[1];
+
+    log_info(logger, "WRITE: %s:%s - bloque %d - tamaño %d bytes",
+             nombre, tag, nro_bloque, TAMANIO_BLOQUE);
 
     char path_metadata[512];
     snprintf(path_metadata, sizeof(path_metadata), "%s/files/%s/%s/metadata.config", punto_montaje, nombre, tag);
@@ -682,7 +778,7 @@ void *atender_write(void *arg)
         goto finalizar;
     }
 
-    write(fd, contenido, tam_contenido);
+    write(fd, contenido, TAMANIO_BLOQUE);
     fsync(fd);
     close(fd);
 
@@ -712,7 +808,11 @@ void *atender_write(void *arg)
 	config_destroy(metadata);
     free(contenido);
 finalizar:
-    close(fd_cliente);
+    // Liberar memoria
+    if (parts) string_array_destroy(parts);
+    free(file_tag);
+    // NO cerrar - manejado por atender_worker_storage
+    // close(fd_cliente);
     free(data);
     return NULL;
 }
@@ -723,21 +823,33 @@ void *atender_read(void *arg)
 	int fd_cliente = data->socket_cliente;
 	t_log *logger = data->logger;
 
-    int len_nombre, len_tag, nro_bloque, tam_bloque;
-    recv(fd_cliente, &len_nombre, sizeof(int), MSG_WAITALL);
-    char nombre[len_nombre + 1];
-    recv(fd_cliente, nombre, len_nombre, MSG_WAITALL);
-    nombre[len_nombre] = '\0';
+    // Worker envía: [len_file][file_tag][numero_pagina]
+    int len_file_tag;
+    recv(fd_cliente, &len_file_tag, sizeof(int), MSG_WAITALL);
+    
+    char* file_tag = malloc(len_file_tag);
+    recv(fd_cliente, file_tag, len_file_tag, MSG_WAITALL);
 
-    recv(fd_cliente, &len_tag, sizeof(int), MSG_WAITALL);
-    char tag[len_tag + 1];
-    recv(fd_cliente, tag, len_tag, MSG_WAITALL);
-    tag[len_tag] = '\0';
-
+    int nro_bloque;
     recv(fd_cliente, &nro_bloque, sizeof(int), MSG_WAITALL);
-    recv(fd_cliente, &tam_bloque, sizeof(int), MSG_WAITALL);
 
-    log_info(logger, "READ solicitado: %s:%s - bloque lógico %d - tamaño %d bytes",nombre, tag, nro_bloque, tam_bloque);
+    log_info(logger, "READ solicitado: %s - bloque lógico %d", file_tag, nro_bloque);
+
+    // Parsear file_tag en nombre:tag
+    char **parts = string_split(file_tag, ":");
+    if (!parts || !parts[0] || !parts[1]) {
+        log_error(logger, "READ: Formato inválido en FILE:TAG");
+        if (parts) string_array_destroy(parts);
+        free(file_tag);
+        send(fd_cliente, &codigo_error, sizeof(int), 0);
+        free(data);
+        return NULL;
+    }
+
+    char* nombre = parts[0];
+    char* tag = parts[1];
+
+    log_info(logger, "READ: %s:%s - bloque %d", nombre, tag, nro_bloque);
 
     char path_metadata[512];
     snprintf(path_metadata, sizeof(path_metadata),
@@ -773,31 +885,29 @@ void *atender_read(void *arg)
     char path_block[512];
     snprintf(path_block, sizeof(path_block), "%s/physical_blocks/block%04d.dat", punto_montaje, bloque_fisico);
 
-    //leo el contenido
+    //leo el contenido del bloque
     int fd = open(path_block, O_RDONLY);
     if (fd == -1) {
         log_error(logger, "No se pudo abrir bloque físico %s", path_block);
-        send(fd_cliente, &codigo_error, sizeof(int), 0);
         config_destroy(metadata);
         goto finalizar;
     }
 
-    char *buffer = malloc(tam_bloque);
+    // Usar TAMANIO_BLOQUE global en lugar de tam_bloque
+    char *buffer = malloc(TAMANIO_BLOQUE);
     if (!buffer) {
         log_error(logger, "No hay memoria para lectura de bloque");
         close(fd);
-        send(fd_cliente, &codigo_error, sizeof(int), 0);
         config_destroy(metadata);
         goto finalizar;
     }
 
-    ssize_t bytes_read = read(fd, buffer, tam_bloque);
+    ssize_t bytes_read = read(fd, buffer, TAMANIO_BLOQUE);
     close(fd);
 
-    if (bytes_read <= 0) {
+    if (bytes_read < 0) {
         log_error(logger, "Error leyendo bloque %d (%s)", bloque_fisico, path_block);
         free(buffer);
-        send(fd_cliente, &codigo_error, sizeof(int), 0);
         config_destroy(metadata);
         goto finalizar;
     }
@@ -806,16 +916,18 @@ void *atender_read(void *arg)
 
     log_info(logger, "##<QUERY_ID> - Bloque Lógico Leído %s:%s - Número de Bloque: %d", nombre, tag, nro_bloque);
 
-    int codigo_ok = codigo_success;
-    send(fd_cliente, &codigo_ok, sizeof(int), 0);
-    send(fd_cliente, &bytes_read, sizeof(int), 0);
-    send(fd_cliente, buffer, bytes_read, 0);
+    // Worker espera solo el contenido del bloque (TAMANIO_BLOQUE bytes)
+    send(fd_cliente, buffer, TAMANIO_BLOQUE, 0);
 
     free(buffer);
     config_destroy(metadata);
-    //send(data->socket_cliente, &codigo, sizeof(int), 0);
+    
 finalizar:
-    close(fd_cliente);
+    // Liberar memoria
+    if (parts) string_array_destroy(parts);
+    free(file_tag);
+    // NO cerrar - manejado por atender_worker_storage
+    // close(fd_cliente);
     free(data);
 	return NULL;
 }
@@ -825,24 +937,78 @@ void *atender_tag(void *arg)
 	t_attend_client_data *data = (t_attend_client_data *)arg;
 	int fd_cliente = data->socket_cliente;
 	t_log *logger = data->logger;
-    
-    int nombre_len;
-    recv(fd_cliente, &nombre_len, sizeof(int), 0);
-    char nombre_archivo[nombre_len + 1];
-    recv(fd_cliente, nombre_archivo, nombre_len, 0);
-    nombre_archivo[nombre_len] = '\0';
 
-    int tag_len_origen;
-    recv(fd_cliente, &tag_len_origen, sizeof(int), 0);
-    char tag_origen[tag_len_origen + 1];
-    recv(fd_cliente, tag_origen, tag_len_origen, 0);
-    tag_origen[tag_len_origen] = '\0';
-    
-    int tag_len_destino;
-    recv(fd_cliente, &tag_len_destino, sizeof(int), 0);
-    char tag_destino[tag_len_destino + 1];
-    recv(fd_cliente, tag_destino, tag_len_destino, 0);
-    tag_destino[tag_len_destino] = '\0';
+    log_info(logger, "TAG recibido - parseando paquete");
+
+    // Recibir tamaño del buffer
+    int buffer_size;
+    if (recv(fd_cliente, &buffer_size, sizeof(int), MSG_WAITALL) <= 0) {
+        log_error(logger, "TAG: Error al recibir buffer_size");
+        free(data);
+        return NULL;
+    }
+
+    // Recibir buffer completo
+    void* buffer = malloc(buffer_size);
+    if (recv(fd_cliente, buffer, buffer_size, MSG_WAITALL) <= 0) {
+        log_error(logger, "TAG: Error al recibir buffer");
+        free(buffer);
+        free(data);
+        return NULL;
+    }
+
+    // Parsear buffer: [len][origen][len][destino]
+    int desplazamiento = 0;
+
+    // 1. Leer origen (formato File:Tag)
+    int len_origen;
+    memcpy(&len_origen, buffer + desplazamiento, sizeof(int));
+    desplazamiento += sizeof(int);
+
+    char* file_tag_origen = malloc(len_origen);
+    memcpy(file_tag_origen, buffer + desplazamiento, len_origen);
+    desplazamiento += len_origen;
+
+    // 2. Leer destino (formato File:Tag)
+    int len_destino;
+    memcpy(&len_destino, buffer + desplazamiento, sizeof(int));
+    desplazamiento += sizeof(int);
+
+    char* file_tag_destino = malloc(len_destino);
+    memcpy(file_tag_destino, buffer + desplazamiento, len_destino);
+
+    log_info(logger, "TAG: origen='%s', destino='%s'", file_tag_origen, file_tag_destino);
+
+    // Parsear origen: nombre_archivo:tag_origen
+    char **parts_origen = string_split(file_tag_origen, ":");
+    if (!parts_origen || !parts_origen[0] || !parts_origen[1]) {
+        log_error(logger, "TAG: Formato inválido en origen");
+        if (parts_origen) string_array_destroy(parts_origen);
+        free(file_tag_origen);
+        free(file_tag_destino);
+        free(buffer);
+        send(fd_cliente, &codigo_error, sizeof(int), 0);
+        free(data);
+        return NULL;
+    }
+
+    // Parsear destino: nombre_archivo:tag_destino
+    char **parts_destino = string_split(file_tag_destino, ":");
+    if (!parts_destino || !parts_destino[0] || !parts_destino[1]) {
+        log_error(logger, "TAG: Formato inválido en destino");
+        string_array_destroy(parts_origen);
+        if (parts_destino) string_array_destroy(parts_destino);
+        free(file_tag_origen);
+        free(file_tag_destino);
+        free(buffer);
+        send(fd_cliente, &codigo_error, sizeof(int), 0);
+        free(data);
+        return NULL;
+    }
+
+    char* nombre_archivo = parts_origen[0];
+    char* tag_origen = parts_origen[1];
+    char* tag_destino = parts_destino[1];
 
     log_info(logger, "TAG solicitado para %s: %s -> %s", nombre_archivo, tag_origen, tag_destino);
 
@@ -869,9 +1035,16 @@ void *atender_tag(void *arg)
         goto finalizar;
     }
 
-    send(data->socket_cliente, &codigo, sizeof(int), 0);
+    send(fd_cliente, &codigo_success, sizeof(int), 0);
 finalizar:
-    close(fd_cliente);
+    // Liberar memoria
+    string_array_destroy(parts_origen);
+    string_array_destroy(parts_destino);
+    free(file_tag_origen);
+    free(file_tag_destino);
+    free(buffer);
+    // NO cerrar - manejado por atender_worker_storage
+    // close(fd_cliente);
     free(data);
     return NULL;
 }
@@ -939,16 +1112,50 @@ void *atender_commit(void *arg)
     int fd_cliente = data->socket_cliente;
     t_log *logger = data->logger;
 
-    int len_nombre, len_tag;
-    recv(fd_cliente, &len_nombre, sizeof(int), MSG_WAITALL);
-    char nombre[len_nombre + 1];
-    recv(fd_cliente, nombre, len_nombre, MSG_WAITALL);
-    nombre[len_nombre] = '\0';
+    log_info(logger, "COMMIT recibido - parseando paquete");
 
-    recv(fd_cliente, &len_tag, sizeof(int), MSG_WAITALL);
-    char tag[len_tag + 1];
-    recv(fd_cliente, tag, len_tag, MSG_WAITALL);
-    tag[len_tag] = '\0';
+    // Recibir tamaño del buffer
+    int buffer_size;
+    if (recv(fd_cliente, &buffer_size, sizeof(int), MSG_WAITALL) <= 0) {
+        log_error(logger, "COMMIT: Error al recibir buffer_size");
+        free(data);
+        return NULL;
+    }
+
+    // Recibir buffer completo
+    void* buffer = malloc(buffer_size);
+    if (recv(fd_cliente, buffer, buffer_size, MSG_WAITALL) <= 0) {
+        log_error(logger, "COMMIT: Error al recibir buffer");
+        free(buffer);
+        free(data);
+        return NULL;
+    }
+
+    // Parsear buffer: [len][file_tag]
+    int desplazamiento = 0;
+    int len_file_tag;
+    memcpy(&len_file_tag, buffer + desplazamiento, sizeof(int));
+    desplazamiento += sizeof(int);
+
+    char* file_tag = malloc(len_file_tag);
+    memcpy(file_tag, buffer + desplazamiento, len_file_tag);
+
+    log_info(logger, "COMMIT: file_tag='%s'", file_tag);
+
+    // Parsear file_tag en nombre:tag
+    char **parts = string_split(file_tag, ":");
+    if (!parts || !parts[0] || !parts[1]) {
+        log_error(logger, "COMMIT: Formato inválido en FILE:TAG");
+        if (parts) string_array_destroy(parts);
+        free(file_tag);
+        free(buffer);
+        send(fd_cliente, &codigo_error, sizeof(int), 0);
+        free(data);
+        return NULL;
+    }
+
+    char* nombre = parts[0];
+    char* tag = parts[1];
 
     log_info(logger, "COMMIT solicitado para %s:%s", nombre, tag);
 
@@ -1010,11 +1217,15 @@ void *atender_commit(void *arg)
 
     for (int i = 0; i < cant_bloques; i++) {
         int bloque_fisico = atoi(bloques[i]);
+        
+        log_info(logger, "COMMIT: Procesando bloque %d/%d - bloque físico %d", i+1, cant_bloques, bloque_fisico);
 
         char path_block_actual[512];
         snprintf(path_block_actual, sizeof(path_block_actual),
                  "%s/physical_blocks/block%04d.dat", punto_montaje, bloque_fisico);
 
+        log_info(logger, "COMMIT: Calculando hash de %s", path_block_actual);
+        
         char hash[33];
         if (calcular_hash_archivo_md5(path_block_actual, hash) != 0) {
             log_error(logger, "Error calculando hash de %s", path_block_actual);
@@ -1099,7 +1310,12 @@ void *atender_commit(void *arg)
     config_destroy(metadata);
 
 finalizar:
-    close(fd_cliente);
+    // Liberar memoria
+    if (parts) string_array_destroy(parts);
+    free(file_tag);
+    free(buffer);
+    // NO cerrar - manejado por atender_worker_storage
+    // close(fd_cliente);
     free(data);
     return NULL;
 }
@@ -1107,32 +1323,44 @@ finalizar:
 
 int calcular_hash_archivo_md5(const char *path, char *output_hash) {
     int fd = open(path, O_RDONLY);
-    if (fd < 0) return -1;
+    if (fd < 0) {
+        log_error(storage_logger, "calcular_hash: No se pudo abrir %s", path);
+        return -1;
+    }
 
-    void *buffer = malloc(TAMANIO_BLOQUE);
+    unsigned char *buffer = malloc(TAMANIO_BLOQUE);
     if (!buffer) {
+        log_error(storage_logger, "calcular_hash: Sin memoria para buffer");
         close(fd);
         return -1;
     }
 
     ssize_t bytes_read = read(fd, buffer, TAMANIO_BLOQUE);
-    if (bytes_read <= 0) {
-        free(buffer);
-        close(fd);
-        return -1;
-    }
-
-    char *hash = crypto_md5(buffer, (size_t)bytes_read);
-    if (!hash) {
-        free(buffer);
-        close(fd);
-        return -1;
-    }
-
-    strcpy(output_hash, hash);
-    free(hash);
-    free(buffer);
     close(fd);
+    
+    if (bytes_read < 0) {
+        log_error(storage_logger, "calcular_hash: Error leyendo archivo %s", path);
+        free(buffer);
+        return -1;
+    }
+
+    log_info(storage_logger, "calcular_hash: Leídos %zd bytes de %s", bytes_read, path);
+
+    // Usar OpenSSL MD5 directamente en lugar de crypto_md5 de commons
+    unsigned char hash_bytes[MD5_DIGEST_LENGTH];
+    MD5(buffer, bytes_read, hash_bytes);
+    
+    // Liberar el buffer
+    free(buffer);
+    
+    // Convertir los bytes del hash a string hexadecimal
+    for (int i = 0; i < MD5_DIGEST_LENGTH; i++) {
+        sprintf(output_hash + (i * 2), "%02x", hash_bytes[i]);
+    }
+    output_hash[32] = '\0';
+    
+    log_info(storage_logger, "calcular_hash: Hash MD5 calculado: %s", output_hash);
+    
     return 0;
 }
 
@@ -1186,16 +1414,50 @@ void *atender_delete(void *arg)
 	int fd_cliente = data->socket_cliente;
 	t_log *logger = data->logger;
 
-    int len_nombre, len_tag;
-    recv(fd_cliente, &len_nombre, sizeof(int), MSG_WAITALL);
-    char nombre[len_nombre + 1];
-    recv(fd_cliente, nombre, len_nombre, MSG_WAITALL);
-    nombre[len_nombre] = '\0';
+    log_info(logger, "DELETE recibido - parseando paquete");
 
-    recv(fd_cliente, &len_tag, sizeof(int), MSG_WAITALL);
-    char tag[len_tag + 1];
-    recv(fd_cliente, tag, len_tag, MSG_WAITALL);
-    tag[len_tag] = '\0';
+    // Recibir tamaño del buffer
+    int buffer_size;
+    if (recv(fd_cliente, &buffer_size, sizeof(int), MSG_WAITALL) <= 0) {
+        log_error(logger, "DELETE: Error al recibir buffer_size");
+        free(data);
+        return NULL;
+    }
+
+    // Recibir buffer completo
+    void* buffer = malloc(buffer_size);
+    if (recv(fd_cliente, buffer, buffer_size, MSG_WAITALL) <= 0) {
+        log_error(logger, "DELETE: Error al recibir buffer");
+        free(buffer);
+        free(data);
+        return NULL;
+    }
+
+    // Parsear buffer: [len][file_tag]
+    int desplazamiento = 0;
+    int len_file_tag;
+    memcpy(&len_file_tag, buffer + desplazamiento, sizeof(int));
+    desplazamiento += sizeof(int);
+
+    char* file_tag = malloc(len_file_tag);
+    memcpy(file_tag, buffer + desplazamiento, len_file_tag);
+
+    log_info(logger, "DELETE: file_tag='%s'", file_tag);
+
+    // Parsear file_tag en nombre:tag
+    char **parts = string_split(file_tag, ":");
+    if (!parts || !parts[0] || !parts[1]) {
+        log_error(logger, "DELETE: Formato inválido en FILE:TAG");
+        if (parts) string_array_destroy(parts);
+        free(file_tag);
+        free(buffer);
+        send(fd_cliente, &codigo_error, sizeof(int), 0);
+        free(data);
+        return NULL;
+    }
+
+    char* nombre = parts[0];
+    char* tag = parts[1];
 
     log_info(logger, "DELETE solicitado para %s:%s", nombre, tag);
 
@@ -1251,11 +1513,14 @@ void *atender_delete(void *arg)
     send(fd_cliente, &codigo_success, sizeof(int), 0);
 
 finalizar:
-    close(fd_cliente);
+    // Liberar memoria
+    if (parts) string_array_destroy(parts);
+    free(file_tag);
+    free(buffer);
+    // NO cerrar - manejado por atender_worker_storage
+    // close(fd_cliente);
     free(data);
     return NULL;
-    //send(data->socket_cliente, &codigo, sizeof(int), 0);
-	return;
 }
 
 void *atender_end(void *arg)
@@ -1265,6 +1530,90 @@ void *atender_end(void *arg)
 	t_log *logger = data->logger;
     send(data->socket_cliente, &codigo, sizeof(int), 0);
 	return;
+}
+
+// ✅ IMPLEMENTACIÓN LOCAL de atender_worker_storage que sobrescribe la de utils.c
+void *atender_worker_storage(void *arg)
+{
+	t_attend_client_data_storage *data = (t_attend_client_data_storage *)arg;
+	int fd_cliente = data->socket_cliente;
+	t_log *logger = storage_logger;  // Usar logger global de storage
+	
+	// Enviar tamaño de bloque (handshake inicial)
+	log_info(logger, "Atendiendo a un nuevo WORKER - Enviando tamaño de bloque: %d", TAMANIO_BLOQUE);
+	int bytes = send(fd_cliente, &TAMANIO_BLOQUE, sizeof(int), 0);
+	if (bytes == -1)
+	{
+		log_error(logger, "Fallo el envio del tamaño de bloque");
+		close(fd_cliente);
+		free(data);
+		return NULL;
+	}
+	
+	// Loop para procesar operaciones del Worker en la misma conexión
+	log_info(logger, "Worker conectado - esperando operaciones...");
+	
+	while (1)
+	{
+		int cod_op;
+		bytes = recv(fd_cliente, &cod_op, sizeof(int), MSG_WAITALL);
+		
+		if (bytes <= 0)
+		{
+			log_info(logger, "Worker desconectado");
+			break;
+		}
+		
+		log_info(logger, "Worker - Operación recibida: %d", cod_op);
+		
+		// Crear data para los handlers (NO la liberamos, ellos lo hacen)
+		t_attend_client_data_storage *handler_data = malloc(sizeof(t_attend_client_data_storage));
+		handler_data->socket_cliente = fd_cliente;
+		handler_data->logger = logger;
+		handler_data->block_size = TAMANIO_BLOQUE;
+		
+		// Procesar según el código de operación
+		switch (cod_op)
+		{
+		case 20:  // CREATE
+			atender_create(handler_data);
+			break;
+		case 21:  // TRUNCATE
+			atender_truncate(handler_data);
+			break;
+		case 22:  // WRITE
+			atender_write(handler_data);
+			break;
+		case 23:  // READ
+			atender_read(handler_data);
+			break;
+		case 24:  // TAG
+			atender_tag(handler_data);
+			break;
+		case 25:  // COMMIT
+			atender_commit(handler_data);
+			break;
+		case 26:  // FLUSH
+			atender_flush(handler_data);
+			break;
+		case 27:  // DELETE
+			atender_delete(handler_data);
+			break;
+		case 28:  // END
+			atender_end(handler_data);
+			log_info(logger, "Worker envió END, cerrando conexión");
+			goto finalizar;
+		default:
+			log_warning(logger, "Código de operación desconocido del Worker: %d", cod_op);
+			free(handler_data);
+			break;
+		}
+	}
+	
+finalizar:
+	close(fd_cliente);
+	free(data);
+	return NULL;
 }
 
 int main(int argc, char *argv[])
@@ -1307,76 +1656,86 @@ int main(int argc, char *argv[])
 		log_info(storage_logger, "Llego una nueva conexion. Cod Op: %d", cod_op);
 		switch (cod_op)
 		{
-		case 2:
+		case 2:  // TAM_BLOQUE - Worker handshake
 			pthread_create(&thread,
 						   NULL,
 						   (void *)atender_worker_storage,
 						   thread_data);
 			pthread_detach(thread);
 			break;
-        case 20:
+			
+		case 20:  // CREATE
             pthread_create(&thread,
 						   NULL,
 						   (void *)atender_create,
 						   thread_data);
 			pthread_detach(thread);
             break;
-        case 21:
+            
+        case 21:  // TRUNCATE
             pthread_create(&thread,
 						   NULL,
 						   (void *)atender_truncate,
 						   thread_data);
 			pthread_detach(thread);
             break;
-        case 22:
+            
+        case 22:  // WRITE
             pthread_create(&thread,
 						   NULL,
 						   (void *)atender_write,
 						   thread_data);
 			pthread_detach(thread);
             break;
-        case 23:
+            
+        case 23:  // READ
             pthread_create(&thread,
 						   NULL,
 						   (void *)atender_read,
 						   thread_data);
 			pthread_detach(thread);
             break;
-        case 24:
+            
+        case 24:  // TAG
             pthread_create(&thread,
 						   NULL,
 						   (void *)atender_tag,
 						   thread_data);
 			pthread_detach(thread);
             break;
-        case 25:
+            
+        case 25:  // COMMIT
             pthread_create(&thread,
 						   NULL,
 						   (void *)atender_commit,
 						   thread_data);
 			pthread_detach(thread);
             break;
-        case 26:
+            
+        case 26:  // FLUSH
             pthread_create(&thread,
 						   NULL,
 						   (void *)atender_flush,
 						   thread_data);
 			pthread_detach(thread);
             break;
-        case 27:
+            
+        case 27:  // DELETE
             pthread_create(&thread,
 						   NULL,
 						   (void *)atender_delete,
 						   thread_data);
 			pthread_detach(thread);
             break;
-        case 28:
+            
+        case 28:  // END
             pthread_create(&thread,
 						   NULL,
 						   (void *)atender_end,
 						   thread_data);
 			pthread_detach(thread);
             break;
+			
 		default:
 			log_warning(storage_logger, "Código de operación desconocido: %d", cod_op);
 			close(thread_data->socket_cliente);
