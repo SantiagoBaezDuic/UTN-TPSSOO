@@ -7,9 +7,12 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include "paginacion.h"
+#include "memoria.h"
+#include "reemplazo.h"
 
-extern t_log *storage_logger;
-extern t_config *storage_config;
+extern t_log *worker_logger;
+extern t_config *worker_config;
+extern t_memoria *memoria_worker;
 
 #include <pthread.h>
 #include <stdbool.h>
@@ -45,6 +48,8 @@ int handle_commit(char **tokens, int conexion_storage, t_log *worker_logger);
 int handle_flush(char **tokens, int conexion_storage, t_log *worker_logger);
 int handle_delete(char **tokens, int conexion_storage, t_log *worker_logger);
 int handle_end(char **tokens, int conexion_storage, t_log *worker_logger);
+
+int flush_file_tag(char* file_tag, int conexion_storage, t_log* logger);
 
 static int command_from_string(const char *s);
 
