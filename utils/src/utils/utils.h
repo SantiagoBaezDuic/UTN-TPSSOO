@@ -123,21 +123,21 @@ typedef struct
 	t_tarea* tarea; 
 	t_list* lista_tareas; 
 	t_list* lista_worker;
-	bool *tarea_completada; // ✅ Flag para notificar al hilo de desalojo
-	int tiempo;             // ✅ Tiempo de aging
-	char* algoritmo;        // ✅ Algoritmo de planificación
+	bool *tarea_completada; // Flag para notificar al hilo de desalojo
+	int tiempo;             // Tiempo de aging
+	char* algoritmo;        // Algoritmo de planificación
 } t_attend_client_data_result;
 
 typedef struct
 {
 	int socket_cliente;
 	t_log *logger;
-	int tarea_id;           // ✅ Solo guardar el ID, no el puntero
-	int tarea_prioridad;    // ✅ Copia de la prioridad
+	int tarea_id;           // Solo guardar el ID, no el puntero
+	int tarea_prioridad;    // Copia de la prioridad
 	t_list* lista_tareas; 
 	t_list* lista_worker;
 	int tiempo_desalojo;
-	bool *tarea_completada; // ✅ Flag compartida para indicar que terminó
+	bool *tarea_completada; // Flag compartida para indicar que terminó
 } t_attend_client_data_desalojo;
 
 typedef struct

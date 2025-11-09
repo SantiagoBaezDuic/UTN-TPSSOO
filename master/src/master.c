@@ -29,7 +29,7 @@ int main(int argc, char *argv[])
     pthread_t thread;
     pthread_t thread_planificador;
     
-    // ✅ Data del planificador (solo una vez)
+    // Data del planificador
     t_attend_client_data *planificador_data = malloc(sizeof(t_attend_client_data));
     planificador_data->logger = logger;
     planificador_data->lista_tareas = ready;
@@ -45,7 +45,7 @@ int main(int argc, char *argv[])
     
     while (1)
     {
-        // ✅ CREAR UN NUEVO thread_data PARA CADA CONEXIÓN
+        // CREAR UN NUEVO thread_data PARA CADA CONEXIÓN
         t_attend_client_data *thread_data = malloc(sizeof(t_attend_client_data));
         
         if (!thread_data)
@@ -113,7 +113,7 @@ int main(int argc, char *argv[])
             // Señalizar que hay un worker disponible
             pthread_cond_signal(&cond_tareas);
             
-            // ✅ Liberar thread_data porque no se usa en ningún hilo
+            // Liberar thread_data porque no se usa en ningún hilo
             free(thread_data);
             break;
             

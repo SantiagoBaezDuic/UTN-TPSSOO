@@ -13,7 +13,7 @@ void inicializar_reemplazo(void) {
     puntero_clock = 0;
 }
 
-// ✅ IMPLEMENTACIÓN: destruir estructura de reemplazo
+// IMPLEMENTACIÓN: destruir estructura de reemplazo
 void destruir_reemplazo(void) {
     if (paginas_en_memoria) {
         // ⚠️ IMPORTANTE: NO liberar las entradas aquí
@@ -50,35 +50,35 @@ entrada_pagina_t* seleccionar_victima_clock_m(void) {
     int tamanio = list_size(paginas_en_memoria);
     int inicio = puntero_clock;
     
-    // ✅ PRIMERA VUELTA: Buscar (U=0, M=0) SIN resetear U
+    // PRIMERA VUELTA: Buscar (U=0, M=0) SIN resetear U
     for (int i = 0; i < tamanio; i++) {
         int idx = (inicio + i) % tamanio;
         entrada_pagina_t* pagina = list_get(paginas_en_memoria, idx);
         
         if (pagina->bit_uso == 0 && pagina->modificado == 0) {
-            // ✅ Encontrada: (U=0, M=0) → Mejor víctima (no requiere flush)
+            // Encontrada: (U=0, M=0) → Mejor víctima (no requiere flush)
             puntero_clock = (idx + 1) % tamanio;
             return pagina;
         }
         // ⚠️ NO resetear U aquí
     }
     
-    // ✅ SEGUNDA VUELTA: Buscar (U=0, M=1) y AHORA SÍ resetear U
+    // SEGUNDA VUELTA: Buscar (U=0, M=1) y AHORA SÍ resetear U
     for (int i = 0; i < tamanio; i++) {
         int idx = (inicio + i) % tamanio;
         entrada_pagina_t* pagina = list_get(paginas_en_memoria, idx);
         
         if (pagina->bit_uso == 0 && pagina->modificado == 1) {
-            // ✅ Encontrada: (U=0, M=1) → Requiere flush pero no fue usada
+            // Encontrada: (U=0, M=1) → Requiere flush pero no fue usada
             puntero_clock = (idx + 1) % tamanio;
             return pagina;
         }
         
-        // ✅ Resetear U=1 a U=0 (segunda oportunidad)
+        // Resetear U=1 a U=0 (segunda oportunidad)
         pagina->bit_uso = 0;
     }
     
-    // ✅ TERCERA VUELTA: Si no encontró nada, ahora TODAS tienen U=0
+    // TERCERA VUELTA: Si no encontró nada, ahora TODAS tienen U=0
     // Volver al paso a) → buscar (U=0, M=0) de nuevo
     for (int i = 0; i < tamanio; i++) {
         int idx = (inicio + i) % tamanio;
@@ -90,7 +90,7 @@ entrada_pagina_t* seleccionar_victima_clock_m(void) {
         }
     }
     
-    // ✅ CUARTA VUELTA: Si aún no encontró, devolver cualquier (U=0, M=1)
+    // CUARTA VUELTA: Si aún no encontró, devolver cualquier (U=0, M=1)
     for (int i = 0; i < tamanio; i++) {
         int idx = (inicio + i) % tamanio;
         entrada_pagina_t* pagina = list_get(paginas_en_memoria, idx);
@@ -120,28 +120,28 @@ int flush_pagina_a_storage(entrada_pagina_t* pagina, int conexion_storage) {
         return 0; // No hace falta escribir
     }
     
-    // ✅ Enviar código WRITE al Storage
+    // Enviar código WRITE al Storage
     int cod_op = WRITE;
     if (send(conexion_storage, &cod_op, sizeof(int), 0) <= 0) {
         return -1;
     }
     
-    // ✅ Enviar nombre_archivo (File:Tag)
+    // Enviar nombre_archivo (File:Tag)
     int len_nombre = strlen(pagina->nombre_archivo) + 1;
     send(conexion_storage, &len_nombre, sizeof(int), 0);
     send(conexion_storage, pagina->nombre_archivo, len_nombre, 0);
     
-    // ✅ Enviar número de página (= número de bloque lógico)
+    // Enviar número de página (= número de bloque lógico)
     send(conexion_storage, &(pagina->numero_pagina), sizeof(int), 0);
     
-    // ✅ Enviar contenido del marco
+    // Enviar contenido del marco
     extern t_memoria* memoria_worker;  // Ya está declarada en worker.c
     void* contenido = memoria_worker->espacio_usuario + 
                      (pagina->marco * memoria_worker->tamanio_pagina);
     
     send(conexion_storage, contenido, memoria_worker->tamanio_pagina, 0);
     
-    // ✅ Esperar respuesta del Storage
+    // Esperar respuesta del Storage
     int respuesta;
     if (recv(conexion_storage, &respuesta, sizeof(int), MSG_WAITALL) <= 0) {
         return -1;

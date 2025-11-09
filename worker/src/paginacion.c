@@ -69,7 +69,7 @@ void eliminar_tabla_archivo(char* nombre_archivo) {
         return;
     }
     
-    // ✅ Primero obtener la tabla para liberar su contenido
+    // Obtener la tabla para liberar su contenido
     t_list* tabla = dictionary_get(tablas_paginas, nombre_archivo);
     
     if (tabla) {
@@ -87,7 +87,7 @@ void eliminar_tabla_archivo(char* nombre_archivo) {
         }
         list_destroy(tabla);
         
-        // ✅ Luego remover del diccionario (esto no devuelve la clave)
+        // Remover del diccionario (esto no devuelve la clave)
         dictionary_remove(tablas_paginas, nombre_archivo);
     }
 }
