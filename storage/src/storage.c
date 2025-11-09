@@ -43,7 +43,7 @@ void* bitmap_mmap_ptr = NULL;
 size_t bitmap_bytes = 0;
 int bitmap_fd = -1;
 int codigo = 200;
-int codigo_success = 0;     // Cambiar a 0 para que Worker lo interprete como éxito
+int codigo_success = 0;     // ✅ Cambiar a 0 para que Worker lo interprete como éxito
 int codigo_error = 500;
 
 
@@ -1532,7 +1532,7 @@ void *atender_end(void *arg)
 	return;
 }
 
-// IMPLEMENTACIÓN LOCAL de atender_worker_storage que sobrescribe la de utils.c
+// ✅ IMPLEMENTACIÓN LOCAL de atender_worker_storage que sobrescribe la de utils.c
 void *atender_worker_storage(void *arg)
 {
 	t_attend_client_data_storage *data = (t_attend_client_data_storage *)arg;

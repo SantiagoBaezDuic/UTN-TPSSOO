@@ -403,7 +403,7 @@ void *atender_query(t_attend_client_data *arg)
         pthread_detach(thread_aging);
     }
     
-    // SIMPLIFICAR: Solo esperar a que se cierre el socket
+    // ✅ SIMPLIFICAR: Solo esperar a que se cierre el socket
     // El socket será cerrado por recibir_resultado cuando envíe la respuesta
     
     // Usar pause() o un semáforo para esperar indefinidamente
@@ -411,7 +411,7 @@ void *atender_query(t_attend_client_data *arg)
     
     // ❌ NO hacer loop de lectura, causa "Bad file descriptor"
     
-    // Alternativa: Usar pthread_cond_wait con una condición específica
+    // ✅ Alternativa: Usar pthread_cond_wait con una condición específica
     // Pero por ahora, simplemente no hacer nada y dejar que el socket se cierre naturalmente
     
     log_info(logger, "Hilo atender_query para Query ID %d terminando", solicitud->Id);
@@ -468,7 +468,7 @@ void *atender_query(t_attend_client_data *arg)
 // 	return NULL;
 // }
 
-// Versión por defecto (puede ser sobrescrita por implementaciones específicas en storage.c)
+// ✅ Versión por defecto (puede ser sobrescrita por implementaciones específicas en storage.c)
 void *atender_worker_storage_default(void *arg)
 {
 	t_attend_client_data_storage *data = (t_attend_client_data_storage *)arg;
@@ -589,7 +589,7 @@ void *recibir_resultado(void *arg)
     {
         log_error(data->logger, "Worker desconectado mientras esperaba resultado");
         
-        // Marcar como completada incluso si hay error
+        // ✅ Marcar como completada incluso si hay error
         if (data->tarea_completada) {
             *data->tarea_completada = true;
         }
@@ -600,7 +600,7 @@ void *recibir_resultado(void *arg)
         return NULL;
     }
     
-    // Si recibimos cualquier respuesta (PAQUETE, MENSAJE, RESPUESTA_DESALOJO),
+    // ✅ Si recibimos cualquier respuesta (PAQUETE, MENSAJE, RESPUESTA_DESALOJO),
     // significa que la ejecución original terminó o se desalojó
     // Setear flag INMEDIATAMENTE para evitar race condition
     if (cod_op == PAQUETE || cod_op == MENSAJE)
@@ -643,7 +643,7 @@ void *recibir_resultado(void *arg)
             log_info(data->logger, "Resultado enviado exitosamente a query_control para tarea %d", tarea_id);
         }
         
-        // NO hacer shutdown ni close, el query_control cerrará su lado
+        // ✅ NO hacer shutdown ni close, el query_control cerrará su lado
         
         liberar_resultado = true;
     }
@@ -660,7 +660,7 @@ void *recibir_resultado(void *arg)
             log_info(data->logger, "Resultado de error enviado a query_control para tarea %d", tarea_id);
         }
         
-        // NO hacer shutdown ni close
+        // ✅ NO hacer shutdown ni close
         
         liberar_resultado = true;
     }
@@ -674,7 +674,7 @@ void *recibir_resultado(void *arg)
         
         liberar_resultado = false;
         
-        // Si el algoritmo es AGING, reiniciar el aging para la tarea desalojada
+        // ✅ Si el algoritmo es AGING, reiniciar el aging para la tarea desalojada
         if (data->algoritmo && !strcmp(data->algoritmo, "AGING"))
         {
             log_info(data->logger, "Reiniciando aging para tarea desalojada ID %d con prioridad %d", 
@@ -745,12 +745,12 @@ void *desalojo_worker(void *arg)
 {
     t_attend_client_data_desalojo *data = (t_attend_client_data_desalojo *)arg;
     
-    // Verificar periódicamente, no solo una vez
+    // ✅ Verificar periódicamente, no solo una vez
     while (1)
     {
         usleep(data->tiempo_desalojo * 1000);
         
-        // Primero verificar si la tarea terminó (evita use-after-free)
+        // ✅ Primero verificar si la tarea terminó (evita use-after-free)
         if (*data->tarea_completada)
         {
             log_info(data->logger, "Tarea ID %d completada, terminando hilo de desalojo", data->tarea_id);
@@ -759,7 +759,7 @@ void *desalojo_worker(void *arg)
             return NULL;
         }
         
-        // Verificar si la tarea fue reencolada (desalojada)
+        // ✅ Verificar si la tarea fue reencolada (desalojada)
         pthread_mutex_lock(&mutex_tareas);
         
         bool tarea_reencolada = false;
@@ -802,7 +802,7 @@ void *desalojo_worker(void *arg)
         
         if (tarea_mayor_prioridad)
         {
-            // VERIFICAR NUEVAMENTE si la tarea completó antes de enviar desalojo
+            // ✅ VERIFICAR NUEVAMENTE si la tarea completó antes de enviar desalojo
             if (*data->tarea_completada)
             {
                 log_info(data->logger, "Tarea ID %d completó antes de desalojar, terminando hilo", data->tarea_id);
@@ -811,13 +811,13 @@ void *desalojo_worker(void *arg)
                 return NULL;
             }
             
-            // Encontramos una tarea con mayor prioridad, desalojar
+            // ✅ Encontramos una tarea con mayor prioridad, desalojar
             log_info(data->logger, "🔄 Desalojando tarea ID %d (prioridad %d) por tarea ID %d (prioridad %d)",
                      data->tarea_id, data->tarea_prioridad,
                      tarea_mayor_prioridad->Id, tarea_mayor_prioridad->prioridad);
             
             // Enviar señal de desalojo al worker
-            int cod_op = DESALOJO;  // DESALOJO (3), no RESPUESTA_DESALOJO (4)
+            int cod_op = DESALOJO;  // ✅ DESALOJO (3), no RESPUESTA_DESALOJO (4)
             int ret = send(data->socket_cliente, &cod_op, sizeof(int), 0);
             
             if (ret <= 0)
@@ -872,7 +872,7 @@ void *algoritmo_fifo(t_attend_client_data *arg)
     resultado_data->logger = arg->logger;
     resultado_data->lista_tareas = arg->lista_tareas;
     resultado_data->lista_worker = arg->lista_worker;
-    resultado_data->tarea_completada = NULL; // FIFO no usa desalojo
+    resultado_data->tarea_completada = NULL; // ✅ FIFO no usa desalojo
     resultado_data->tiempo = arg->tiempo;
     resultado_data->algoritmo = arg->algoritmo;
 
@@ -910,7 +910,7 @@ void *algoritmo_aging(t_attend_client_data *arg)
     log_info(arg->logger, "File de tarea enviada %s", tarea->file_path);
     log_info(arg->logger, "Se envia la Query %d (prioridad: %d) enviada al Worker %d", tarea->Id, tarea->prioridad, socket_worker);
     
-    // Flag compartida para indicar cuando la tarea termina
+    // ✅ Flag compartida para indicar cuando la tarea termina
     bool *tarea_completada = malloc(sizeof(bool));
     *tarea_completada = false;
     
@@ -919,11 +919,11 @@ void *algoritmo_aging(t_attend_client_data *arg)
     t_attend_client_data_desalojo *desalojo_data = malloc(sizeof(t_attend_client_data_desalojo));
     desalojo_data->socket_cliente = socket_worker;
     desalojo_data->lista_tareas = arg->lista_tareas;
-    desalojo_data->tarea_id = tarea->Id;              // Solo el ID
-    desalojo_data->tarea_prioridad = tarea->prioridad; // Copia de prioridad
+    desalojo_data->tarea_id = tarea->Id;              // ✅ Solo el ID
+    desalojo_data->tarea_prioridad = tarea->prioridad; // ✅ Copia de prioridad
     desalojo_data->logger = arg->logger;
 	desalojo_data->tiempo_desalojo = arg->tiempo;
-    desalojo_data->tarea_completada = tarea_completada; // Flag compartida
+    desalojo_data->tarea_completada = tarea_completada; // ✅ Flag compartida
 
     pthread_create(&hilo_desalojo, NULL, (void *)desalojo_worker, (void *)desalojo_data);
     pthread_detach(hilo_desalojo);
@@ -938,9 +938,9 @@ void *algoritmo_aging(t_attend_client_data *arg)
     resultado_data->logger = arg->logger;
     resultado_data->lista_tareas = arg->lista_tareas;
     resultado_data->lista_worker = arg->lista_worker;
-    resultado_data->tarea_completada = tarea_completada; // Pasar flag
-    resultado_data->tiempo = arg->tiempo;                // Para aging de tareas desalojadas
-    resultado_data->algoritmo = arg->algoritmo;          // Para saber si reiniciar aging
+    resultado_data->tarea_completada = tarea_completada; // ✅ Pasar flag
+    resultado_data->tiempo = arg->tiempo;                // ✅ Para aging de tareas desalojadas
+    resultado_data->algoritmo = arg->algoritmo;          // ✅ Para saber si reiniciar aging
 
     pthread_create(&hilo_resultado, NULL, (void *)recibir_resultado, (void *)resultado_data);
     pthread_detach(hilo_resultado);
@@ -1000,9 +1000,9 @@ void liberar_tarea(t_tarea *tarea)
 	{
 		if (tarea->file_path)
 		{
-			free(tarea->file_path); // OK
+			free(tarea->file_path); // ✅ OK
 		}
-		free(tarea); // OK
+		free(tarea); // ✅ OK
 
 		// ❌ ELIMINAR ESTAS LÍNEAS (están mal):
 		// free(tarea->fd_socket);

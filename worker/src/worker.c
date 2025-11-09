@@ -131,7 +131,7 @@ int main(int argc, char *argv[])
 
     log_info(worker_logger, "Worker iniciado y esperando tareas...");
 
-    // Loop principal: solo recibir TAREAS
+    // ✅ Loop principal: solo recibir TAREAS
     while (true)
     {
         int cod_op = recibir_operacion(conexion_master);
@@ -146,7 +146,7 @@ int main(int argc, char *argv[])
         {
         case TAREA:
         {
-            // Usar recibir_tarea_sin_codigo porque ya leímos el código TAREA arriba
+            // ✅ Usar recibir_tarea_sin_codigo porque ya leímos el código TAREA arriba
             t_tarea *tarea = recibir_tarea_sin_codigo(conexion_master);
 
             if (tarea == NULL)
@@ -158,7 +158,7 @@ int main(int argc, char *argv[])
             log_info(worker_logger, "Recibida tarea ID: %d, prioridad: %d, file: %s, PC: %d",
                      tarea->Id, tarea->prioridad, tarea->file_path, tarea->PC);
 
-            // Inicializar el contexto ANTES de crear los hilos
+            // ✅ Inicializar el contexto ANTES de crear los hilos
             pthread_mutex_lock(&contexto_global->mutex);
             contexto_global->tarea_actual = tarea;
             contexto_global->ejecutando = true;
@@ -177,7 +177,7 @@ int main(int argc, char *argv[])
             }
             pthread_mutex_unlock(&contexto_global->mutex);
 
-            // Crear hilo de escucha para desalojos DESPUÉS de setear ejecutando=true
+            // ✅ Crear hilo de escucha para desalojos DESPUÉS de setear ejecutando=true
             pthread_t thread_escucha;
             pthread_create(&thread_escucha, NULL, hilo_escucha_master, NULL);
             pthread_detach(thread_escucha);
@@ -191,7 +191,7 @@ int main(int argc, char *argv[])
 
             log_info(worker_logger, "Hilo ejecutor terminado para tarea ID: %d", tarea->Id);
 
-            // Detener el hilo de escucha (ya no es necesario)
+            // ✅ Detener el hilo de escucha (ya no es necesario)
             pthread_cancel(thread_escucha);
 
             // Liberar memoria de la tarea
@@ -231,14 +231,14 @@ cleanup:
 
 //aux para flush
 int flush_file_tag(char* file_tag, int conexion_storage, t_log* logger) {
-    // Usar file_tag completo directamente
+    // ✅ Usar file_tag completo directamente
     t_list* tabla = obtener_tabla(file_tag);
     
     if (!tabla) {
         return 0; // No hay nada que hacer
     }
     
-    // Recorrer todas las páginas del archivo
+    // ✅ Recorrer todas las páginas del archivo
     for (int i = 0; i < list_size(tabla); i++) {
         entrada_pagina_t* pagina = list_get(tabla, i);
         
@@ -346,7 +346,7 @@ int handle_write(char **tokens, int conexion_storage, t_log *worker_logger) {
     char* contenido = tokens[3];
     int tamanio_contenido = strlen(contenido);
     
-    // Extraer nombre de archivo y tag
+    // ✅ Extraer nombre de archivo y tag
     char **parts = string_split(file_tag, ":");
     if (!parts || !parts[0] || !parts[1]) {
         log_error(worker_logger, "WRITE: Formato inválido en FILE:TAG");
@@ -354,12 +354,12 @@ int handle_write(char **tokens, int conexion_storage, t_log *worker_logger) {
         return -1;
     }
     
-    // Crear tabla de páginas si no existe (usar file_tag completo)
+    // ✅ Crear tabla de páginas si no existe (usar file_tag completo)
     if (!obtener_tabla(file_tag)) {
         crear_tabla_para_archivo(file_tag);
     }
     
-    // Calcular páginas necesarias
+    // ✅ Calcular páginas necesarias
     int tamanio_pagina = memoria_worker->tamanio_pagina;
     int pagina_inicio = dir_base / tamanio_pagina;
     int offset_inicio = dir_base % tamanio_pagina;
@@ -374,21 +374,21 @@ int handle_write(char **tokens, int conexion_storage, t_log *worker_logger) {
             bytes_a_escribir = tamanio_contenido - bytes_escritos;
         }
         
-        // Buscar página en memoria (usar file_tag completo)
+        // ✅ Buscar página en memoria (usar file_tag completo)
         entrada_pagina_t* pagina = buscar_pagina_en_memoria(file_tag, numero_pagina);
         
         if (!pagina) {
-            // Página no presente: cargar desde Storage o crear vacía
+            // ✅ Página no presente: cargar desde Storage o crear vacía
             
             // 1. Obtener marco libre o desalojar
             int marco = obtener_marco_libre(memoria_worker);
             
             if (marco == -1) {
-                // Memoria llena: seleccionar víctima
+                // ✅ Memoria llena: seleccionar víctima
                 entrada_pagina_t* victima = seleccionar_victima(replacement_algorithm);
                 
                 if (victima) {
-                    // Flush si está modificada
+                    // ✅ Flush si está modificada
                     if (flush_pagina_a_storage(victima, conexion_storage) != 0) {
                         log_error(worker_logger, "WRITE: Error al hacer flush de página víctima");
                         string_array_destroy(parts);
@@ -397,7 +397,7 @@ int handle_write(char **tokens, int conexion_storage, t_log *worker_logger) {
                     
                     marco = victima->marco;
                     
-                    // Liberar entrada de tabla
+                    // ✅ Liberar entrada de tabla
                     victima->presente = 0;
                     list_remove_element(paginas_en_memoria, victima);
                 }
@@ -442,12 +442,12 @@ int handle_write(char **tokens, int conexion_storage, t_log *worker_logger) {
             list_add(paginas_en_memoria, pagina);
         }
         
-        // Escribir en memoria
+        // ✅ Escribir en memoria
         void* direccion = memoria_worker->espacio_usuario + 
                          (pagina->marco * tamanio_pagina) + offset_pagina;
         memcpy(direccion, contenido + bytes_escritos, bytes_a_escribir);
         
-        // Marcar página como modificada y accedida
+        // ✅ Marcar página como modificada y accedida
         marcar_modificacion_pagina(pagina);
         marcar_acceso_pagina(pagina);
         
@@ -482,7 +482,7 @@ int handle_read(char **tokens, int conexion_storage, t_log *worker_logger) {
         return -1;
     }
     
-    // Buffer para acumular lo leído
+    // ✅ Buffer para acumular lo leído
     char* buffer_lectura = malloc(tamanio_lectura + 1);
     memset(buffer_lectura, 0, tamanio_lectura + 1);
     
@@ -500,11 +500,11 @@ int handle_read(char **tokens, int conexion_storage, t_log *worker_logger) {
             bytes_a_leer = tamanio_lectura - bytes_leidos;
         }
         
-        // Buscar página en memoria (usar file_tag completo)
+        // ✅ Buscar página en memoria (usar file_tag completo)
         entrada_pagina_t* pagina = buscar_pagina_en_memoria(file_tag, numero_pagina);
         
         if (!pagina) {
-            // Cargar página desde Storage (similar a WRITE)
+            // ✅ Cargar página desde Storage (similar a WRITE)
             int marco = obtener_marco_libre(memoria_worker);
             
             if (marco == -1) {
@@ -540,14 +540,14 @@ int handle_read(char **tokens, int conexion_storage, t_log *worker_logger) {
             
             log_info(worker_logger, "READ: Página %d recibida del Storage", numero_pagina);
             
-            // Crear entrada y agregar a tabla (usar file_tag completo)
+            // ✅ Crear entrada y agregar a tabla (usar file_tag completo)
             pagina = crear_entrada_pagina(numero_pagina, marco, file_tag);
             t_list* tabla = obtener_tabla(file_tag);
             list_add(tabla, pagina);
             list_add(paginas_en_memoria, pagina);
         }
         
-        // Leer de memoria
+        // ✅ Leer de memoria
         void* direccion = memoria_worker->espacio_usuario + 
                          (pagina->marco * tamanio_pagina) + offset_pagina;
         memcpy(buffer_lectura + bytes_leidos, direccion, bytes_a_leer);
@@ -561,7 +561,7 @@ int handle_read(char **tokens, int conexion_storage, t_log *worker_logger) {
     int query_id = contexto_global->tarea_actual->Id;
     pthread_mutex_unlock(&contexto_global->mutex);
     
-    // Log del contenido leído
+    // ✅ Log del contenido leído
     log_info(worker_logger, "READ: Contenido leído (%d bytes): '%.*s'", tamanio_lectura, tamanio_lectura, buffer_lectura);
     
     log_info(worker_logger, "## Query %d: - Instrucción realizada: READ %s %d %d bytes", 
@@ -611,7 +611,7 @@ int handle_tag(char **tokens, int conexion_storage, t_log *worker_logger) {
         return -1;
     }
 
-    // Después de TAG, invalidar páginas del archivo origen en memoria
+    // ✅ Después de TAG, invalidar páginas del archivo origen en memoria
     // porque ahora son dos archivos independientes en Storage
     t_list* tabla_origen = obtener_tabla(tokens[1]);
     if (tabla_origen) {
@@ -644,13 +644,13 @@ int handle_commit(char **tokens, int conexion_storage, t_log *worker_logger) {
     
     char* file_tag = tokens[1];
     
-    // FLUSH implícito antes del COMMIT
+    // ✅ FLUSH implícito antes del COMMIT
     if (flush_file_tag(file_tag, conexion_storage, worker_logger) != 0) {
         log_error(worker_logger, "COMMIT: Error en flush implícito");
         return -1;
     }
     
-    // Enviar COMMIT al Storage
+    // ✅ Enviar COMMIT al Storage
     t_paquete *paquete = crear_paquete();
     paquete->codigo_operacion = COMMIT;
     agregar_a_paquete(paquete, file_tag, strlen(file_tag) + 1);
@@ -745,7 +745,7 @@ int handle_end(char **tokens, int conexion_storage, t_log *worker_logger)
 
     log_info(worker_logger, "## Query %d: - Instrucción realizada: END", query_id);
 
-    // NO enviar nada al Master - END es solo una marca local
+    // ✅ NO enviar nada al Master - END es solo una marca local
     // El resultado se enviará al finalizar la ejecución completa
 
     return 0;
@@ -822,7 +822,7 @@ void solicitar_desalojo()
 
 void enviar_respuesta_desalojo()
 {
-    // FLUSH de todos los archivos modificados antes de desalojar
+    // ✅ FLUSH de todos los archivos modificados antes de desalojar
     void* _flush_archivo(char* key, void* tabla_ptr) {
         t_list* tabla = (t_list*)tabla_ptr;
         
@@ -868,9 +868,9 @@ void *hilo_escucha_master(void *arg)
 {
     log_info(worker_logger, "🎧 Hilo de escucha del master iniciado");
     
-    while (contexto_global->ejecutando)  // Solo mientras se ejecuta una tarea
+    while (contexto_global->ejecutando)  // ✅ Solo mientras se ejecuta una tarea
     {
-        // Usar select() con timeout para evitar bloqueo indefinido
+        // ✅ Usar select() con timeout para evitar bloqueo indefinido
         fd_set readfds;
         struct timeval timeout;
         
@@ -902,7 +902,7 @@ void *hilo_escucha_master(void *arg)
         case DESALOJO:
             log_info(worker_logger, "Recibida solicitud de desalojo del Master");
             solicitar_desalojo();
-            pthread_exit(NULL);  // Terminar el hilo después de desalojar
+            pthread_exit(NULL);  // ✅ Terminar el hilo después de desalojar
             break;
 
         case -1:
@@ -924,7 +924,7 @@ void *hilo_ejecutor(void *arg)
 {
     t_tarea *tarea = (t_tarea *)arg;
     
-    // El contexto ya fue inicializado en el thread principal
+    // ✅ El contexto ya fue inicializado en el thread principal
 
     char ruta[512];
     snprintf(ruta, sizeof(ruta), "%s/%s", scripts_path, tarea->file_path);
@@ -938,7 +938,7 @@ void *hilo_ejecutor(void *arg)
         contexto_global->end_error = true;
         pthread_mutex_unlock(&contexto_global->mutex);
 
-        // Enviar directamente con tarea original
+        // ✅ Enviar directamente con tarea original
         enviar_resultado_tarea(contexto_global->conexion_master, tarea, false);
         pthread_exit(NULL);
     }
@@ -969,7 +969,7 @@ void *hilo_ejecutor(void *arg)
 
         log_info(worker_logger, "Ejecutando [PC=%d]: %s", linea_actual, linea);
 
-        // Incrementar PC ANTES de ejecutar la instrucción
+        // ✅ Incrementar PC ANTES de ejecutar la instrucción
         // Así, si se desaloja DURANTE la ejecución, al reanudar saltea esta instrucción
         pthread_mutex_lock(&contexto_global->mutex);
         contexto_global->program_counter = linea_actual + 1;  // ← Próxima instrucción
@@ -1078,7 +1078,7 @@ finalizar_ejecucion:
              finalizado_ok, finalizado_error, fue_desalojado);
     pthread_mutex_unlock(&contexto_global->mutex);
 
-    // Actualizar el PC en la tarea original
+    // ✅ Actualizar el PC en la tarea original
     if (finalizado_error)
     {
         tarea->PC = linea_actual;
