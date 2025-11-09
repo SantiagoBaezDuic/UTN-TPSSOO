@@ -1,5 +1,8 @@
 #include "worker.h"
+#include "reemplazo.h"
 #include <commons/string.h>
+#include <sys/select.h>
+#include <sys/time.h>
 
 // Definición de variables globales
 char *ip_master;
@@ -14,11 +17,13 @@ char *replacement_algorithm;
 char *scripts_path;
 char *log_level;
 
-void *memoria_interna = NULL;
+t_memoria* memoria_worker = NULL;
 
 t_config *worker_config = NULL;
 
 t_log *worker_logger = NULL;
+
+t_contexto_ejecucion *contexto_global = NULL;
 
 void iniciar_config_storage()
 {
@@ -79,213 +84,1043 @@ int main(int argc, char *argv[])
     iniciar_config_storage();
     leer_config();
     iniciar_logger_storage();
-    // logear_config();
     inicializar_tablas_paginas();
 
-    int conexion_storage;
-
-    conexion_storage = crear_conexion(ip_storage, puerto_storage);
+    int conexion_storage = crear_conexion(ip_storage, puerto_storage);
 
     if (conexion_storage != -1)
     {
-        log_info(worker_logger, "Conexion al Storage exitosa. IP: %s, Puerto: %s", ip_storage, puerto_storage);
+        log_info(worker_logger, "Conexion al Storage exitosa. IP: %s, Puerto: %s",
+                 ip_storage, puerto_storage);
     }
     else
     {
-        log_info(worker_logger, "Error de conexion al Storage.");
+        log_error(worker_logger, "Error de conexion al Storage.");
+        goto cleanup;
     }
 
-    int handshake_storage = send(conexion_storage, &cod_op_bloque, sizeof(int), 0);
+    send(conexion_storage, &cod_op_bloque, sizeof(int), 0);
 
     int block_size;
+    recv(conexion_storage, &block_size, sizeof(int), MSG_WAITALL);
 
-    int recibir_tamanio_bloque = recv(conexion_storage, &block_size, sizeof(int), MSG_WAITALL);
-
-    memoria_interna = malloc(storage_size);
-
+    memoria_worker = inicializar_memoria(storage_size, block_size);
+    inicializar_reemplazo();
+    
     log_info(worker_logger, "El tamaño de bloque recibido es: %d", block_size);
+    log_info(worker_logger, "Memoria inicializada: %d bytes, %d marcos", 
+             storage_size, memoria_worker->cantidad_marcos);
 
-    int conexion_master;
-
-    conexion_master = crear_conexion(ip_master, puerto_master);
+    int conexion_master = crear_conexion(ip_master, puerto_master);
 
     if (conexion_master != -1)
     {
-        log_info(worker_logger, "Conexion al Master exitosa. IP: %s, Puerto: %s", ip_master, puerto_master);
+        log_info(worker_logger, "Conexion al Master exitosa. IP: %s, Puerto: %s",
+                 ip_master, puerto_master);
     }
     else
-   {
-        log_info(worker_logger, "Error de conexion al Master.");
+    {
+        log_error(worker_logger, "Error de conexion al Master.");
+        goto cleanup;
     }
 
-    t_tarea *tarea = malloc(sizeof(t_tarea));
+    // Inicializar contexto global
+    inicializar_contexto(conexion_master, conexion_storage);
 
-    int handshake_master = send(conexion_master, &handshake, sizeof(int), 0);
+    send(conexion_master, &handshake, sizeof(int), 0);
 
-    tarea = recibir_tarea(conexion_master);
-    log_info(worker_logger, "Recibi una tarea con prioridad: %d, file: %s",
-             tarea->prioridad, tarea->file_path);
+    log_info(worker_logger, "Worker iniciado y esperando tareas...");
+
+    // ✅ Loop principal: solo recibir TAREAS
+    while (true)
+    {
+        int cod_op = recibir_operacion(conexion_master);
+
+        if (cod_op == -1)
+        {
+            log_info(worker_logger, "Conexión con master cerrada");
+            break;
+        }
+
+        switch (cod_op)
+        {
+        case TAREA:
+        {
+            // ✅ Usar recibir_tarea_sin_codigo porque ya leímos el código TAREA arriba
+            t_tarea *tarea = recibir_tarea_sin_codigo(conexion_master);
+
+            if (tarea == NULL)
+            {
+                log_error(worker_logger, "Error al recibir tarea");
+                break;
+            }
+
+            log_info(worker_logger, "Recibida tarea ID: %d, prioridad: %d, file: %s, PC: %d",
+                     tarea->Id, tarea->prioridad, tarea->file_path, tarea->PC);
+
+            // ✅ Inicializar el contexto ANTES de crear los hilos
+            pthread_mutex_lock(&contexto_global->mutex);
+            contexto_global->tarea_actual = tarea;
+            contexto_global->ejecutando = true;
+            contexto_global->end_success = false;
+            contexto_global->end_error = false;
+            
+            if (tarea->PC > 0)
+            {
+                contexto_global->program_counter = tarea->PC;
+                log_info(worker_logger, "✅ Contexto: ejecutando = TRUE, reanudando tarea ID %d desde PC: %d", tarea->Id, tarea->PC);
+            }
+            else
+            {
+                contexto_global->program_counter = 0;
+                log_info(worker_logger, "✅ Contexto: ejecutando = TRUE para tarea ID %d", tarea->Id);
+            }
+            pthread_mutex_unlock(&contexto_global->mutex);
+
+            // ✅ Crear hilo de escucha para desalojos DESPUÉS de setear ejecutando=true
+            pthread_t thread_escucha;
+            pthread_create(&thread_escucha, NULL, hilo_escucha_master, NULL);
+            pthread_detach(thread_escucha);
+
+            // Crear hilo ejecutor para esta tarea
+            pthread_t thread_ejecutor;
+            pthread_create(&thread_ejecutor, NULL, hilo_ejecutor, tarea);
+
+            // Esperar a que termine (ya sea por completarse o por desalojo)
+            pthread_join(thread_ejecutor, NULL);
+
+            log_info(worker_logger, "Hilo ejecutor terminado para tarea ID: %d", tarea->Id);
+
+            // ✅ Detener el hilo de escucha (ya no es necesario)
+            pthread_cancel(thread_escucha);
+
+            // Liberar memoria de la tarea
+            if (tarea->file_path)
+            {
+                free(tarea->file_path);
+            }
+            free(tarea);
+            break;
+        }
+
+        default:
+            log_warning(worker_logger, "Código de operación desconocido: %d", cod_op);
+            break;
+        }
+    }
+
+cleanup:
+    log_info(worker_logger, "Finalizando Worker...");
+    destruir_contexto();
+
+    if (memoria_worker)
+    {
+        destruir_memoria(memoria_worker);
+        memoria_worker = NULL;
+    }
+    
+    destruir_reemplazo();
+    destruir_tablas_paginas();
+    liberar_conexion(conexion_master);
+    liberar_conexion(conexion_storage);
+    log_destroy(worker_logger);
+    config_destroy(worker_config);
+
+    return 0;
+}
+
+//aux para flush
+int flush_file_tag(char* file_tag, int conexion_storage, t_log* logger) {
+    // ✅ Usar file_tag completo directamente
+    t_list* tabla = obtener_tabla(file_tag);
+    
+    if (!tabla) {
+        return 0; // No hay nada que hacer
+    }
+    
+    // ✅ Recorrer todas las páginas del archivo
+    for (int i = 0; i < list_size(tabla); i++) {
+        entrada_pagina_t* pagina = list_get(tabla, i);
+        
+        if (pagina->presente && pagina->modificado) {
+            if (flush_pagina_a_storage(pagina, conexion_storage) != 0) {
+                log_error(logger, "Error al hacer flush de página %d del archivo %s", 
+                         pagina->numero_pagina, file_tag);
+                return -1;
+            }
+        }
+    }
+    
+    return 0;
+}
+
+//instruction handlers
+
+int handle_create(char **tokens, int conexion_storage, t_log *worker_logger) {
+    if (!tokens[1]) {
+        log_error(worker_logger, "CREATE: Falta parámetro <NOMBRE_FILE>:<TAG>");
+        return -1;
+    }
+
+    char *full_tag = tokens[1];
+
+    t_paquete *paquete = crear_paquete();
+    paquete->codigo_operacion = CREATE; 
+    agregar_a_paquete(paquete, full_tag, strlen(full_tag) + 1);
+    enviar_paquete(paquete, conexion_storage);
+    eliminar_paquete(paquete);
+
+    int respuesta;
+    if (recv(conexion_storage, &respuesta, sizeof(int), MSG_WAITALL) <= 0) {
+        log_error(worker_logger, "CREATE: No se pudo recibir respuesta del Storage");
+        return -1;
+    }
+
+    if (respuesta != 0) {
+        log_error(worker_logger, "CREATE: Error en Storage para %s (respuesta: %d)", full_tag, respuesta);
+        return -1;
+    }
+
+    pthread_mutex_lock(&contexto_global->mutex);
+    int query_id = contexto_global->tarea_actual->Id;
+    pthread_mutex_unlock(&contexto_global->mutex);
+    log_info(worker_logger, "## Query %d: - Instrucción realizada: CREATE", query_id);
+
+    return 0;
+}
+
+int handle_truncate(char **tokens, int conexion_storage, t_log *worker_logger) {
+    if (!tokens[1] || !tokens[2]) {
+        log_error(worker_logger, "TRUNCATE: Falta parámetro <NOMBRE_FILE>:<TAG> <TAMAÑO>");
+        return -1;
+    }
+
+    char **parts = string_split(tokens[1], ":");
+    if (!parts || !parts[0] || !parts[1]) {
+        log_error(worker_logger, "TRUNCATE: Formato inválido (esperado File:Tag)");
+        if (parts) string_array_destroy(parts);
+        return -1;
+    }
+
+    char *file_tag = tokens[1];
+    char *size_str = tokens[2];
+    int size = atoi(size_str);
+
+    t_paquete *paquete = crear_paquete();
+    paquete->codigo_operacion = TRUNCATE;
+    agregar_a_paquete(paquete, file_tag, strlen(file_tag) + 1);
+    agregar_a_paquete(paquete, &size, sizeof(int));
+    enviar_paquete(paquete, conexion_storage);
+    eliminar_paquete(paquete);
+
+    int respuesta;
+    if (recv(conexion_storage, &respuesta, sizeof(int), MSG_WAITALL) <= 0) {
+        log_error(worker_logger, "TRUNCATE: No se pudo recibir respuesta del Storage");
+        string_array_destroy(parts);
+        return -1;
+    }
+
+    if (respuesta != 0) {
+        log_error(worker_logger, "TRUNCATE: Error en Storage para %s (respuesta: %d)", file_tag, respuesta);
+        string_array_destroy(parts);
+        return -1;
+    }
+
+    pthread_mutex_lock(&contexto_global->mutex);
+    int query_id = contexto_global->tarea_actual->Id;
+    pthread_mutex_unlock(&contexto_global->mutex);
+    log_info(worker_logger, "## Query %d: - Instrucción realizada: TRUNCATE", query_id);
+
+    string_array_destroy(parts);
+    return 0;
+}
+
+int handle_write(char **tokens, int conexion_storage, t_log *worker_logger) {
+    if (!tokens[1] || !tokens[2] || !tokens[3]) {
+        log_error(worker_logger, "WRITE: Faltan parámetros <FILE:TAG> <DIR_BASE> <CONTENIDO>");
+        return -1;
+    }
+    
+    char* file_tag = tokens[1];
+    int dir_base = atoi(tokens[2]);
+    char* contenido = tokens[3];
+    int tamanio_contenido = strlen(contenido);
+    
+    // ✅ Extraer nombre de archivo y tag
+    char **parts = string_split(file_tag, ":");
+    if (!parts || !parts[0] || !parts[1]) {
+        log_error(worker_logger, "WRITE: Formato inválido en FILE:TAG");
+        if (parts) string_array_destroy(parts);
+        return -1;
+    }
+    
+    // ✅ Crear tabla de páginas si no existe (usar file_tag completo)
+    if (!obtener_tabla(file_tag)) {
+        crear_tabla_para_archivo(file_tag);
+    }
+    
+    // ✅ Calcular páginas necesarias
+    int tamanio_pagina = memoria_worker->tamanio_pagina;
+    int pagina_inicio = dir_base / tamanio_pagina;
+    int offset_inicio = dir_base % tamanio_pagina;
+    int bytes_escritos = 0;
+    
+    while (bytes_escritos < tamanio_contenido) {
+        int numero_pagina = pagina_inicio + (bytes_escritos + offset_inicio) / tamanio_pagina;
+        int offset_pagina = (offset_inicio + bytes_escritos) % tamanio_pagina;
+        int bytes_a_escribir = tamanio_pagina - offset_pagina;
+        
+        if (bytes_a_escribir > (tamanio_contenido - bytes_escritos)) {
+            bytes_a_escribir = tamanio_contenido - bytes_escritos;
+        }
+        
+        // ✅ Buscar página en memoria (usar file_tag completo)
+        entrada_pagina_t* pagina = buscar_pagina_en_memoria(file_tag, numero_pagina);
+        
+        if (!pagina) {
+            // ✅ Página no presente: cargar desde Storage o crear vacía
+            
+            // 1. Obtener marco libre o desalojar
+            int marco = obtener_marco_libre(memoria_worker);
+            
+            if (marco == -1) {
+                // ✅ Memoria llena: seleccionar víctima
+                entrada_pagina_t* victima = seleccionar_victima(replacement_algorithm);
+                
+                if (victima) {
+                    // ✅ Flush si está modificada
+                    if (flush_pagina_a_storage(victima, conexion_storage) != 0) {
+                        log_error(worker_logger, "WRITE: Error al hacer flush de página víctima");
+                        string_array_destroy(parts);
+                        return -1;
+                    }
+                    
+                    marco = victima->marco;
+                    
+                    // ✅ Liberar entrada de tabla
+                    victima->presente = 0;
+                    list_remove_element(paginas_en_memoria, victima);
+                }
+            }
+            
+            // 2. Inicializar marco con ceros
+            void* direccion_marco = memoria_worker->espacio_usuario + (marco * tamanio_pagina);
+            memset(direccion_marco, 0, tamanio_pagina);
+            
+            // 3. Determinar si necesitamos leer el contenido anterior del Storage
+            // Solo necesitamos leer si:
+            //   - El WRITE no empieza al inicio de la página (offset_pagina != 0), O
+            //   - El WRITE no cubre toda la página (bytes_a_escribir < tamanio_pagina)
+            // Esto preserva el contenido anterior que no será sobrescrito
+            bool necesita_leer = (offset_pagina != 0) || (bytes_a_escribir < tamanio_pagina);
+            
+            if (necesita_leer) {
+                log_info(worker_logger, "WRITE: Cargando página %d de %s desde Storage (offset=%d, bytes_a_escribir=%d)",
+                         numero_pagina, file_tag, offset_pagina, bytes_a_escribir);
+                
+                // Solicitar página al Storage
+                int cod_op = READ;
+                send(conexion_storage, &cod_op, sizeof(int), 0);
+                
+                int len_file = strlen(file_tag) + 1;
+                send(conexion_storage, &len_file, sizeof(int), 0);
+                send(conexion_storage, file_tag, len_file, 0);
+                send(conexion_storage, &numero_pagina, sizeof(int), 0);
+                
+                // Recibir contenido
+                recv(conexion_storage, direccion_marco, tamanio_pagina, MSG_WAITALL);
+                log_info(worker_logger, "WRITE: Página %d cargada desde Storage", numero_pagina);
+            } else {
+                log_info(worker_logger, "WRITE: Página %d de %s inicializada en ceros (sin READ del Storage)",
+                         numero_pagina, file_tag);
+            }
+            
+            // 4. Crear entrada en tabla de páginas (usar file_tag completo)
+            pagina = crear_entrada_pagina(numero_pagina, marco, file_tag);
+            t_list* tabla = obtener_tabla(file_tag);
+            list_add(tabla, pagina);
+            list_add(paginas_en_memoria, pagina);
+        }
+        
+        // ✅ Escribir en memoria
+        void* direccion = memoria_worker->espacio_usuario + 
+                         (pagina->marco * tamanio_pagina) + offset_pagina;
+        memcpy(direccion, contenido + bytes_escritos, bytes_a_escribir);
+        
+        // ✅ Marcar página como modificada y accedida
+        marcar_modificacion_pagina(pagina);
+        marcar_acceso_pagina(pagina);
+        
+        bytes_escritos += bytes_a_escribir;
+    }
+    
+    pthread_mutex_lock(&contexto_global->mutex);
+    int query_id = contexto_global->tarea_actual->Id;
+    pthread_mutex_unlock(&contexto_global->mutex);
+    
+    log_info(worker_logger, "## Query %d: - Instrucción realizada: WRITE %s %d %d bytes", 
+             query_id, file_tag, dir_base, tamanio_contenido);
+    
+    string_array_destroy(parts);
+    return 0;
+}
+
+int handle_read(char **tokens, int conexion_storage, t_log *worker_logger) {
+    if (!tokens[1] || !tokens[2] || !tokens[3]) {
+        log_error(worker_logger, "READ: Faltan parámetros <FILE:TAG> <DIR_BASE> <TAMAÑO>");
+        return -1;
+    }
+    
+    char* file_tag = tokens[1];
+    int dir_base = atoi(tokens[2]);
+    int tamanio_lectura = atoi(tokens[3]);
+    
+    char **parts = string_split(file_tag, ":");
+    if (!parts || !parts[0] || !parts[1]) {
+        log_error(worker_logger, "READ: Formato inválido en FILE:TAG");
+        if (parts) string_array_destroy(parts);
+        return -1;
+    }
+    
+    // ✅ Buffer para acumular lo leído
+    char* buffer_lectura = malloc(tamanio_lectura + 1);
+    memset(buffer_lectura, 0, tamanio_lectura + 1);
+    
+    int tamanio_pagina = memoria_worker->tamanio_pagina;
+    int pagina_inicio = dir_base / tamanio_pagina;
+    int offset_inicio = dir_base % tamanio_pagina;
+    int bytes_leidos = 0;
+    
+    while (bytes_leidos < tamanio_lectura) {
+        int numero_pagina = pagina_inicio + (bytes_leidos + offset_inicio) / tamanio_pagina;
+        int offset_pagina = (offset_inicio + bytes_leidos) % tamanio_pagina;
+        int bytes_a_leer = tamanio_pagina - offset_pagina;
+        
+        if (bytes_a_leer > (tamanio_lectura - bytes_leidos)) {
+            bytes_a_leer = tamanio_lectura - bytes_leidos;
+        }
+        
+        // ✅ Buscar página en memoria (usar file_tag completo)
+        entrada_pagina_t* pagina = buscar_pagina_en_memoria(file_tag, numero_pagina);
+        
+        if (!pagina) {
+            // ✅ Cargar página desde Storage (similar a WRITE)
+            int marco = obtener_marco_libre(memoria_worker);
+            
+            if (marco == -1) {
+                entrada_pagina_t* victima = seleccionar_victima(replacement_algorithm);
+                
+                if (victima && flush_pagina_a_storage(victima, conexion_storage) != 0) {
+                    log_error(worker_logger, "READ: Error al hacer flush de página víctima");
+                    free(buffer_lectura);
+                    string_array_destroy(parts);
+                    return -1;
+                }
+                
+                if (victima) {
+                    marco = victima->marco;
+                    victima->presente = 0;
+                    list_remove_element(paginas_en_memoria, victima);
+                }
+            }
+            
+            // Solicitar al Storage
+            log_info(worker_logger, "READ: Solicitando página %d de %s al Storage", numero_pagina, file_tag);
+            
+            int cod_op = READ;
+            send(conexion_storage, &cod_op, sizeof(int), 0);
+            
+            int len_file = strlen(file_tag) + 1;
+            send(conexion_storage, &len_file, sizeof(int), 0);
+            send(conexion_storage, file_tag, len_file, 0);
+            send(conexion_storage, &numero_pagina, sizeof(int), 0);
+            
+            void* direccion_marco = memoria_worker->espacio_usuario + (marco * tamanio_pagina);
+            recv(conexion_storage, direccion_marco, tamanio_pagina, MSG_WAITALL);
+            
+            log_info(worker_logger, "READ: Página %d recibida del Storage", numero_pagina);
+            
+            // ✅ Crear entrada y agregar a tabla (usar file_tag completo)
+            pagina = crear_entrada_pagina(numero_pagina, marco, file_tag);
+            t_list* tabla = obtener_tabla(file_tag);
+            list_add(tabla, pagina);
+            list_add(paginas_en_memoria, pagina);
+        }
+        
+        // ✅ Leer de memoria
+        void* direccion = memoria_worker->espacio_usuario + 
+                         (pagina->marco * tamanio_pagina) + offset_pagina;
+        memcpy(buffer_lectura + bytes_leidos, direccion, bytes_a_leer);
+        
+        marcar_acceso_pagina(pagina);
+        
+        bytes_leidos += bytes_a_leer;
+    }
+    
+    pthread_mutex_lock(&contexto_global->mutex);
+    int query_id = contexto_global->tarea_actual->Id;
+    pthread_mutex_unlock(&contexto_global->mutex);
+    
+    // ✅ Log del contenido leído
+    log_info(worker_logger, "READ: Contenido leído (%d bytes): '%.*s'", tamanio_lectura, tamanio_lectura, buffer_lectura);
+    
+    log_info(worker_logger, "## Query %d: - Instrucción realizada: READ %s %d %d bytes", 
+             query_id, file_tag, dir_base, tamanio_lectura);
+    
+    free(buffer_lectura);
+    string_array_destroy(parts);
+    return 0;
+}
+
+int handle_tag(char **tokens, int conexion_storage, t_log *worker_logger) {
+    if (!tokens[1] || !tokens[2]) {
+        log_error(worker_logger, "TAG: Faltan parámetros <ORIGEN> <DESTINO>");
+        return -1;
+    }
+
+    char **origen_parts = string_split(tokens[1], ":");
+    char **destino_parts = string_split(tokens[2], ":");
+
+    if (!origen_parts || !origen_parts[0] || !origen_parts[1] ||
+        !destino_parts || !destino_parts[0] || !destino_parts[1]) {
+        log_error(worker_logger, "TAG: Formato inválido. Esperado <File:Tag> <File:Tag>");
+        if (origen_parts) string_array_destroy(origen_parts);
+        if (destino_parts) string_array_destroy(destino_parts);
+        return -1;
+    }
+
+    t_paquete *paquete = crear_paquete();
+    paquete->codigo_operacion = TAG;  
+    agregar_a_paquete(paquete, tokens[1], strlen(tokens[1]) + 1); // origen
+    agregar_a_paquete(paquete, tokens[2], strlen(tokens[2]) + 1); // destino
+    enviar_paquete(paquete, conexion_storage);
+    eliminar_paquete(paquete);
+
+    int respuesta;
+    if (recv(conexion_storage, &respuesta, sizeof(int), MSG_WAITALL) <= 0) {
+        log_error(worker_logger, "TAG: No se pudo recibir respuesta del Storage");
+        string_array_destroy(origen_parts);
+        string_array_destroy(destino_parts);
+        return -1;
+    }
+
+    if (respuesta != 0) {
+        log_error(worker_logger, "TAG: Error en Storage (respuesta: %d)", respuesta);
+        string_array_destroy(origen_parts);
+        string_array_destroy(destino_parts);
+        return -1;
+    }
+
+    // ✅ Después de TAG, invalidar páginas del archivo origen en memoria
+    // porque ahora son dos archivos independientes en Storage
+    t_list* tabla_origen = obtener_tabla(tokens[1]);
+    if (tabla_origen) {
+        for (int i = 0; i < list_size(tabla_origen); i++) {
+            entrada_pagina_t* pagina = list_get(tabla_origen, i);
+            if (pagina && pagina->presente) {
+                // Liberar el marco
+                liberar_marco(memoria_worker, pagina->marco);
+                pagina->presente = 0;
+                list_remove_element(paginas_en_memoria, pagina);
+            }
+        }
+    }
+
+    pthread_mutex_lock(&contexto_global->mutex);
+    int query_id = contexto_global->tarea_actual->Id;
+    pthread_mutex_unlock(&contexto_global->mutex);
+    log_info(worker_logger, "## Query %d: - Instrucción realizada: TAG", query_id);
+
+    string_array_destroy(origen_parts);
+    string_array_destroy(destino_parts);
+    return 0;
+}
+
+int handle_commit(char **tokens, int conexion_storage, t_log *worker_logger) {
+    if (!tokens[1]) {
+        log_error(worker_logger, "COMMIT: Falta parámetro <FILE:TAG>");
+        return -1;
+    }
+    
+    char* file_tag = tokens[1];
+    
+    // ✅ FLUSH implícito antes del COMMIT
+    if (flush_file_tag(file_tag, conexion_storage, worker_logger) != 0) {
+        log_error(worker_logger, "COMMIT: Error en flush implícito");
+        return -1;
+    }
+    
+    // ✅ Enviar COMMIT al Storage
+    t_paquete *paquete = crear_paquete();
+    paquete->codigo_operacion = COMMIT;
+    agregar_a_paquete(paquete, file_tag, strlen(file_tag) + 1);
+    enviar_paquete(paquete, conexion_storage);
+    eliminar_paquete(paquete);
+    
+    int respuesta;
+    if (recv(conexion_storage, &respuesta, sizeof(int), MSG_WAITALL) <= 0) {
+        log_error(worker_logger, "COMMIT: No se pudo recibir respuesta del Storage");
+        return -1;
+    }
+    
+    if (respuesta != 0) {
+        log_error(worker_logger, "COMMIT: Error en Storage (respuesta: %d)", respuesta);
+        return -1;
+    }
+    
+    pthread_mutex_lock(&contexto_global->mutex);
+    int query_id = contexto_global->tarea_actual->Id;
+    pthread_mutex_unlock(&contexto_global->mutex);
+    
+    log_info(worker_logger, "## Query %d: - Instrucción realizada: COMMIT %s", 
+             query_id, file_tag);
+    
+    return 0;
+}
+
+int handle_flush(char **tokens, int conexion_storage, t_log *worker_logger) {
+    if (!tokens[1]) {
+        log_error(worker_logger, "FLUSH: Falta parámetro <FILE:TAG>");
+        return -1;
+    }
+    
+    char* file_tag = tokens[1];
+    
+    if (flush_file_tag(file_tag, conexion_storage, worker_logger) != 0) {
+        return -1;
+    }
+    
+    pthread_mutex_lock(&contexto_global->mutex);
+    int query_id = contexto_global->tarea_actual->Id;
+    pthread_mutex_unlock(&contexto_global->mutex);
+    
+    log_info(worker_logger, "## Query %d: - Instrucción realizada: FLUSH %s", 
+             query_id, file_tag);
+    
+    return 0;
+}
+
+int handle_delete(char **tokens, int conexion_storage, t_log *worker_logger)
+{
+    if (!tokens[1]) {
+        log_error(worker_logger, "DELETE: Falta parámetro <NOMBRE_FILE>:<TAG>");
+        return -1;
+    }
+
+    char *full_tag = tokens[1];
+
+    t_paquete *paquete = crear_paquete();
+    paquete->codigo_operacion = DELETE;
+    agregar_a_paquete(paquete, full_tag, strlen(full_tag) + 1);
+    enviar_paquete(paquete, conexion_storage);
+    eliminar_paquete(paquete);
+
+    int respuesta;
+    if (recv(conexion_storage, &respuesta, sizeof(int), MSG_WAITALL) <= 0) {
+        log_error(worker_logger, "DELETE: No se pudo recibir respuesta del Storage");
+        return -1;
+    }
+
+    if (respuesta != 0) {
+        log_error(worker_logger, "DELETE: Error en Storage para %s (respuesta: %d)", full_tag, respuesta);
+        return -1;
+    }
+
+    // Eliminar la tabla de páginas del archivo borrado
+    eliminar_tabla_archivo(full_tag);
+
+    pthread_mutex_lock(&contexto_global->mutex);
+    int query_id = contexto_global->tarea_actual->Id;
+    pthread_mutex_unlock(&contexto_global->mutex);
+    log_info(worker_logger, "## Query %d: - Instrucción realizada: DELETE", query_id);
+
+    return 0;
+}
+
+int handle_end(char **tokens, int conexion_storage, t_log *worker_logger)
+{
+    pthread_mutex_lock(&contexto_global->mutex);
+    int query_id = contexto_global->tarea_actual->Id;
+    pthread_mutex_unlock(&contexto_global->mutex);
+
+    log_info(worker_logger, "## Query %d: - Instrucción realizada: END", query_id);
+
+    // ✅ NO enviar nada al Master - END es solo una marca local
+    // El resultado se enviará al finalizar la ejecución completa
+
+    return 0;
+}
+
+static int command_from_string(const char *s)
+{
+    if (!s)
+        return -1;
+    if (strcmp(s, "CREATE") == 0)
+        return CREATE;
+    if (strcmp(s, "TRUNCATE") == 0)
+        return TRUNCATE;
+    if (strcmp(s, "WRITE") == 0)
+        return WRITE;
+    if (strcmp(s, "READ") == 0)
+        return READ;
+    if (strcmp(s, "TAG") == 0)
+        return TAG;
+    if (strcmp(s, "COMMIT") == 0)
+        return COMMIT;
+    if (strcmp(s, "FLUSH") == 0)
+        return FLUSH;
+    if (strcmp(s, "DELETE") == 0)
+        return DELETE;
+    if (strcmp(s, "END") == 0)
+        return END;
+    return -1;
+}
+
+void inicializar_contexto(int conexion_master, int conexion_storage)
+{
+    contexto_global = malloc(sizeof(t_contexto_ejecucion));
+    pthread_mutex_init(&contexto_global->mutex, NULL);
+    contexto_global->ejecutando = false;
+    contexto_global->end_success = false;
+    contexto_global->end_error = false;
+    contexto_global->program_counter = 0;
+    contexto_global->tarea_actual = NULL;
+    contexto_global->conexion_master = conexion_master;
+    contexto_global->conexion_storage = conexion_storage;
+    contexto_global->archivo_actual = NULL;
+}
+
+void destruir_contexto()
+{
+    if (contexto_global)
+    {
+        pthread_mutex_destroy(&contexto_global->mutex);
+        if (contexto_global->archivo_actual)
+        {
+            fclose(contexto_global->archivo_actual);
+        }
+        free(contexto_global);
+        contexto_global = NULL;
+    }
+}
+
+bool debe_continuar_ejecutando()
+{
+    pthread_mutex_lock(&contexto_global->mutex);
+    bool continuar = contexto_global->ejecutando;
+    pthread_mutex_unlock(&contexto_global->mutex);
+    return continuar;
+}
+
+void solicitar_desalojo()
+{
+    pthread_mutex_lock(&contexto_global->mutex);
+    contexto_global->ejecutando = false;
+    pthread_mutex_unlock(&contexto_global->mutex);
+    log_info(worker_logger, "Desalojo solicitado en PC: %d", contexto_global->program_counter);
+}
+
+void enviar_respuesta_desalojo()
+{
+    // ✅ FLUSH de todos los archivos modificados antes de desalojar
+    void* _flush_archivo(char* key, void* tabla_ptr) {
+        t_list* tabla = (t_list*)tabla_ptr;
+        
+        for (int i = 0; i < list_size(tabla); i++) {
+            entrada_pagina_t* pagina = list_get(tabla, i);
+            
+            if (pagina->presente && pagina->modificado) {
+                flush_pagina_a_storage(pagina, contexto_global->conexion_storage);
+            }
+        }
+    }
+    
+    dictionary_iterator(tablas_paginas, _flush_archivo);
+
+    t_tarea *respuesta = malloc(sizeof(t_tarea));
+
+    pthread_mutex_lock(&contexto_global->mutex);
+
+    // Copiar datos de la tarea actual
+    respuesta->Id = contexto_global->tarea_actual->Id;
+    respuesta->prioridad = contexto_global->tarea_actual->prioridad;
+    respuesta->fd_socket = contexto_global->tarea_actual->fd_socket;
+    respuesta->PC = contexto_global->program_counter;
+    respuesta->file_path = strdup(contexto_global->tarea_actual->file_path);
+
+    pthread_mutex_unlock(&contexto_global->mutex);
+
+    // Enviar código de operación
+    int cod_op = RESPUESTA_DESALOJO;
+    send(contexto_global->conexion_master, &cod_op, sizeof(int), 0);
+
+    // Enviar la tarea con el PC actualizado
+    enviar_tarea(contexto_global->conexion_master, respuesta);
+
+    log_info(worker_logger, "Respuesta de desalojo enviada. Tarea ID: %d, PC: %d",
+             respuesta->Id, respuesta->PC);
+
+    free(respuesta->file_path);
+    free(respuesta);
+}
+
+void *hilo_escucha_master(void *arg)
+{
+    log_info(worker_logger, "🎧 Hilo de escucha del master iniciado");
+    
+    while (contexto_global->ejecutando)  // ✅ Solo mientras se ejecuta una tarea
+    {
+        // ✅ Usar select() con timeout para evitar bloqueo indefinido
+        fd_set readfds;
+        struct timeval timeout;
+        
+        FD_ZERO(&readfds);
+        FD_SET(contexto_global->conexion_master, &readfds);
+        
+        timeout.tv_sec = 1;  // 1 segundo de timeout
+        timeout.tv_usec = 0;
+        
+        int activity = select(contexto_global->conexion_master + 1, &readfds, NULL, NULL, &timeout);
+        
+        if (activity < 0) {
+            log_error(worker_logger, "Error en select() del hilo de escucha");
+            break;
+        }
+        
+        if (activity == 0) {
+            // Timeout - no hay datos, continuar esperando
+            continue;
+        }
+        
+        // Hay datos disponibles para leer
+        int cod_op = recibir_operacion(contexto_global->conexion_master);
+        
+        log_info(worker_logger, "📨 Hilo escucha recibió código de operación: %d", cod_op);
+
+        switch (cod_op)
+        {
+        case DESALOJO:
+            log_info(worker_logger, "Recibida solicitud de desalojo del Master");
+            solicitar_desalojo();
+            pthread_exit(NULL);  // ✅ Terminar el hilo después de desalojar
+            break;
+
+        case -1:
+            log_error(worker_logger, "Conexión con Master cerrada en hilo de escucha");
+            pthread_exit(NULL);
+            break;
+
+        default:
+            log_warning(worker_logger, "Código de operación inesperado en escucha: %d", cod_op);
+            break;
+        }
+    }
+    
+    log_info(worker_logger, "🔚 Hilo de escucha del master terminado");
+    return NULL;
+}
+
+void *hilo_ejecutor(void *arg)
+{
+    t_tarea *tarea = (t_tarea *)arg;
+    
+    // ✅ El contexto ya fue inicializado en el thread principal
 
     char ruta[512];
     snprintf(ruta, sizeof(ruta), "%s/%s", scripts_path, tarea->file_path);
 
     FILE *file = fopen(ruta, "r");
-
     if (file == NULL)
     {
         log_error(worker_logger, "No se pudo abrir el archivo: %s", tarea->file_path);
-        free(tarea);
-        liberar_conexion(conexion_master);
-        liberar_conexion(conexion_storage);
-        log_destroy(worker_logger);
-        config_destroy(worker_config);
-        return -1;
+        pthread_mutex_lock(&contexto_global->mutex);
+        contexto_global->ejecutando = false;
+        contexto_global->end_error = true;
+        pthread_mutex_unlock(&contexto_global->mutex);
+
+        // ✅ Enviar directamente con tarea original
+        enviar_resultado_tarea(contexto_global->conexion_master, tarea, false);
+        pthread_exit(NULL);
     }
+
+    pthread_mutex_lock(&contexto_global->mutex);
+    contexto_global->archivo_actual = file;
+    pthread_mutex_unlock(&contexto_global->mutex);
 
     char linea[512];
+    int linea_actual = 0;
 
-    bool keepRunning = true;
-
-    int currentInstruction = 0;
-
-    while (fgets(linea, sizeof(linea), file) != NULL && keepRunning)
+    // Si es una reanudación, avanzar hasta el PC
+    while (linea_actual < contexto_global->program_counter && fgets(linea, sizeof(linea), file) != NULL)
     {
-        currentInstruction = tarea->pc;
+        linea_actual++;
+    }
 
-        // Avanzar hasta la línea indicada por el PC
-        for (int i = 0; i < currentInstruction; i++)
-        {
-            fgets(linea, sizeof(linea), file);
-        }
-        
+    // Ciclo principal de ejecución
+    while (debe_continuar_ejecutando() && fgets(linea, sizeof(linea), file) != NULL)
+    {
         linea[strcspn(linea, "\r\n")] = '\0';
-        char **tokens = string_split(linea, " ");
-        int cmd = command_from_string(tokens[0]);
-        if (tokens)
+
+        if (strlen(linea) == 0)
         {
-            switch (cmd)
+            linea_actual++;
+            continue;
+        }
+
+        log_info(worker_logger, "Ejecutando [PC=%d]: %s", linea_actual, linea);
+
+        // ✅ Incrementar PC ANTES de ejecutar la instrucción
+        // Así, si se desaloja DURANTE la ejecución, al reanudar saltea esta instrucción
+        pthread_mutex_lock(&contexto_global->mutex);
+        contexto_global->program_counter = linea_actual + 1;  // ← Próxima instrucción
+        pthread_mutex_unlock(&contexto_global->mutex);
+
+        char **tokens = string_split(linea, " ");
+        if (!tokens || !tokens[0])
+        {
+            log_error(worker_logger, "Error al parsear línea en PC=%d: '%s'", linea_actual, linea);
+            if (tokens)
             {
-            case CREATE:
-                handle_create(tokens, conexion_storage, worker_logger);
-                break;
-            case TRUNCATE:
-                handle_truncate(tokens, conexion_storage, worker_logger);
-                break;
-            case WRITE:
-                handle_write(tokens, conexion_storage, worker_logger);
-                break;
-            case READ:
-                handle_read(tokens, conexion_storage, worker_logger);
-                break;
-            case TAG:
-                handle_tag(tokens, conexion_storage, worker_logger);
-                break;
-            case COMMIT:
-                handle_commit(tokens, conexion_storage, worker_logger);
-                break;
-            case FLUSH:
-                handle_flush(tokens, conexion_storage, worker_logger);
-                break;
-            case DELETE:
-                handle_delete(tokens, conexion_storage, worker_logger);
-                break;
-            case END:
-                handle_end(tokens, conexion_storage, worker_logger);
-                break;
-            default:
-                log_error(worker_logger, "Comando no reconocido: %s", tokens[0]);
-                break;
+                string_array_destroy(tokens);
             }
 
-            currentInstruction++;
-            tarea->pc = currentInstruction;
-
-            string_array_destroy(tokens);
+            pthread_mutex_lock(&contexto_global->mutex);
+            contexto_global->ejecutando = false;
+            contexto_global->end_error = true;
+            pthread_mutex_unlock(&contexto_global->mutex);
+            goto finalizar_ejecucion;
         }
+
+        int cmd = command_from_string(tokens[0]);
+
+        if (cmd == -1)
+        {
+            log_error(worker_logger, "Comando no reconocido: %s", tokens[0]);
+            string_array_destroy(tokens);
+
+            pthread_mutex_lock(&contexto_global->mutex);
+            contexto_global->ejecutando = false;
+            contexto_global->end_error = true;
+            pthread_mutex_unlock(&contexto_global->mutex);
+            goto finalizar_ejecucion;
+        }
+
+        int result = 0;
+
+        switch (cmd)
+        {
+        case CREATE:
+            result = handle_create(tokens, contexto_global->conexion_storage, worker_logger);
+            break;
+        case TRUNCATE:
+            result = handle_truncate(tokens, contexto_global->conexion_storage, worker_logger);
+            break;
+        case WRITE:
+            result = handle_write(tokens, contexto_global->conexion_storage, worker_logger);
+            break;
+        case READ:
+            result = handle_read(tokens, contexto_global->conexion_storage, worker_logger);
+            break;
+        case TAG:
+            result = handle_tag(tokens, contexto_global->conexion_storage, worker_logger);
+            break;
+        case COMMIT:
+            result = handle_commit(tokens, contexto_global->conexion_storage, worker_logger);
+            break;
+        case FLUSH:
+            result = handle_flush(tokens, contexto_global->conexion_storage, worker_logger);
+            break;
+        case DELETE:
+            result = handle_delete(tokens, contexto_global->conexion_storage, worker_logger);
+            break;
+        case END:
+            result = handle_end(tokens, contexto_global->conexion_storage, worker_logger);
+            pthread_mutex_lock(&contexto_global->mutex);
+            contexto_global->ejecutando = false;
+            contexto_global->end_success = true;
+            pthread_mutex_unlock(&contexto_global->mutex);
+            string_array_destroy(tokens);
+            goto finalizar_ejecucion;
+        }
+
+        string_array_destroy(tokens);
+
+        if (result != 0)
+        {
+            log_error(worker_logger, "Error ejecutando instrucción en PC=%d", linea_actual);
+            pthread_mutex_lock(&contexto_global->mutex);
+            contexto_global->ejecutando = false;
+            contexto_global->end_error = true;
+            pthread_mutex_unlock(&contexto_global->mutex);
+            goto finalizar_ejecucion;
+        }
+
+        linea_actual++;
+
+        if (!debe_continuar_ejecutando())
+        {
+            break;
+        }
+
+        usleep(storage_delay * 1000);
     }
 
-    if (ferror(file))
-    {
-        log_error(worker_logger, "Error leyendo el archivo: %s", ruta);
-    }
-
+finalizar_ejecucion:
     fclose(file);
 
-    free(tarea);
-    free(memoria_interna);
-    liberar_conexion(conexion_master);
-    liberar_conexion(conexion_storage);
+    pthread_mutex_lock(&contexto_global->mutex);
+    contexto_global->archivo_actual = NULL;
+    bool finalizado_ok = contexto_global->end_success;
+    bool finalizado_error = contexto_global->end_error;
+    bool fue_desalojado = !finalizado_ok && !finalizado_error;
+    contexto_global->ejecutando = false;
+    log_info(worker_logger, "❌ Contexto: ejecutando = FALSE (ok=%d, error=%d, desalojado=%d)", 
+             finalizado_ok, finalizado_error, fue_desalojado);
+    pthread_mutex_unlock(&contexto_global->mutex);
 
-    log_destroy(worker_logger);
-    config_destroy(worker_config);
-    return 0;
-}
+    // ✅ Actualizar el PC en la tarea original
+    if (finalizado_error)
+    {
+        tarea->PC = linea_actual;
+    }
 
-int handle_create(char **tokens, int conexion_storage, t_log *worker_logger)
-{
-    // Implementación de la función handle_create
-    log_info(worker_logger, "Ejecutando CREATE");
-    return 0; // Retornar un valor adecuado
-};
-int handle_truncate(char **tokens, int conexion_storage, t_log *worker_logger)
-{
-    // Implementación de la función handle_truncate
-    log_info(worker_logger, "Ejecutando TRUNCATE");
-    return 0; // Retornar un valor adecuado
-};
-int handle_write(char **tokens, int conexion_storage, t_log *worker_logger)
-{
-    // Implementación de la función handle_write
-    log_info(worker_logger, "Ejecutando WRITE");
-    return 0; // Retornar un valor adecuado
-};
-int handle_read(char **tokens, int conexion_storage, t_log *worker_logger)
-{
-    // Implementación de la función handle_read
-    log_info(worker_logger, "Ejecutando READ");
-    return 0; // Retornar un valor adecuado
-};
-int handle_tag(char **tokens, int conexion_storage, t_log *worker_logger)
-{
-    // Implementación de la función handle_tag
-    log_info(worker_logger, "Ejecutando TAG");
-    return 0; // Retornar un valor adecuado
-};
-int handle_commit(char **tokens, int conexion_storage, t_log *worker_logger)
-{
-    // Implementación de la función handle_commit
-    log_info(worker_logger, "Ejecutando COMMIT");
-    return 0; // Retornar un valor adecuado
-};
-int handle_flush(char **tokens, int conexion_storage, t_log *worker_logger)
-{
-    // Implementación de la función handle_flush
-    log_info(worker_logger, "Ejecutando FLUSH");
-    return 0; // Retornar un valor adecuado
-};
-int handle_delete(char **tokens, int conexion_storage, t_log *worker_logger)
-{
-    // Implementación de la función handle_delete
-    log_info(worker_logger, "Ejecutando DELETE");
-    return 0; // Retornar un valor adecuado
-};
-int handle_end(char **tokens, int conexion_storage, t_log *worker_logger)
-{
-    // Implementación de la función handle_end
-    log_info(worker_logger, "Ejecutando END");
-    return 0; // Retornar un valor adecuado
-};
+    if (finalizado_ok)
+    {
+        log_info(worker_logger, "Tarea ID %d completada exitosamente", tarea->Id);
+        log_info(worker_logger, "Enviando resultado exitoso al master...");
+        
+        int resultado = enviar_resultado_tarea(contexto_global->conexion_master, tarea, true);
+        
+        if (resultado != 0)
+        {
+            log_error(worker_logger, "Error al enviar resultado exitoso (código: %d)", resultado);
+        }
+        else
+        {
+            log_info(worker_logger, "✅ Resultado exitoso enviado correctamente");
+        }
+    }
+    else if (finalizado_error)
+    {
+        log_error(worker_logger, "Tarea ID %d finalizada con error en PC: %d", tarea->Id, tarea->PC);
+        log_info(worker_logger, "Enviando resultado con error al master...");
+        
+        int resultado = enviar_resultado_tarea(contexto_global->conexion_master, tarea, false);
+        
+        if (resultado != 0)
+        {
+            log_error(worker_logger, "Error al enviar resultado con error");
+        }
+        else
+        {
+            log_info(worker_logger, "✅ Resultado con error enviado correctamente");
+        }
+    }
+    else if (fue_desalojado)
+    {
+        log_info(worker_logger, "Tarea ID %d desalojada en PC: %d", tarea->Id, linea_actual);
+        enviar_respuesta_desalojo();
+    }
 
-static int command_from_string(const char *s) {
-    if (!s) return -1;
-    if (strcmp(s, "CREATE") == 0)   return CREATE;
-    if (strcmp(s, "TRUNCATE") == 0) return TRUNCATE;
-    if (strcmp(s, "WRITE") == 0)    return WRITE;
-    if (strcmp(s, "READ") == 0)     return READ;
-    if (strcmp(s, "TAG") == 0)      return TAG;
-    if (strcmp(s, "COMMIT") == 0)   return COMMIT;
-    if (strcmp(s, "FLUSH") == 0)    return FLUSH;
-    if (strcmp(s, "DELETE") == 0)   return DELETE;
-    if (strcmp(s, "END") == 0)      return END;
-    return -1;
+    pthread_exit(NULL);
 }

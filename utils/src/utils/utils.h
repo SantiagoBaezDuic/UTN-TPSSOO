@@ -15,22 +15,17 @@
 #include <assert.h>
 #include <commons/collections/list.h>
 #include <commons/collections/queue.h>
+#include <stdbool.h>
 
 typedef enum
 {
 	MENSAJE,
 	PAQUETE,
 	TAM_BLOQUE,
+	DESALOJO,
+	RESPUESTA_DESALOJO,
+	TAREA,
 } op_code;
-
-typedef enum
-{
-	QUERY_CONTROL = 0,
-	WORKER = 1,
-	DESALOJO = 2,
-	QUERY_ERROR = 3,
-	QUERY_END = 4,
-} HANDSHAKE;
 
 typedef enum
 {
@@ -61,12 +56,14 @@ typedef struct {
 	int prioridad;
 	int fd_socket;
 	char* file_path;
-	int pc;
+	int Id;
+	int PC;
 } t_tarea;
 
 typedef struct {
     int fd_socket;
     bool disponible;
+	int tarea_id_ejecutando;
 } t_worker;
 
 t_log *iniciar_logger(void);
@@ -112,6 +109,9 @@ typedef struct
 	t_list* lista_tareas; 
 	t_list* lista_worker;
 	t_list* lista_query;
+	t_tarea* tarea;
+	int Id;
+	int workerId;
 	int tiempo; 
 	char* algoritmo; 
 } t_attend_client_data;
@@ -120,17 +120,59 @@ typedef struct
 {
 	int socket_cliente;
 	t_log *logger;
+	t_tarea* tarea; 
+	t_list* lista_tareas; 
+	t_list* lista_worker;
+	bool *tarea_completada; // Flag para notificar al hilo de desalojo
+	int tiempo;             // Tiempo de aging
+	char* algoritmo;        // Algoritmo de planificación
+} t_attend_client_data_result;
+
+typedef struct
+{
+	int socket_cliente;
+	t_log *logger;
+	int tarea_id;           // Solo guardar el ID, no el puntero
+	int tarea_prioridad;    // Copia de la prioridad
+	t_list* lista_tareas; 
+	t_list* lista_worker;
+	int tiempo_desalojo;
+	bool *tarea_completada; // Flag compartida para indicar que terminó
+} t_attend_client_data_desalojo;
+
+typedef struct
+{
+	int socket_cliente;
+	t_log *logger;
 	int block_size;
 } t_attend_client_data_storage;
 
-void *atender_query(void *arg);
-void *atender_worker(void *arg);
+void *atender_query(t_attend_client_data *arg);
+void *atender_worker(t_attend_client_data *arg);
 void *atender_worker_storage(void *arg);
 
 // tareas
 int enviar_tarea(int socket_fd, t_tarea* tarea);
-t_tarea* recibir_tarea(int socket_fd); 
+t_tarea* recibir_tarea(int socket_fd);
+t_tarea *recibir_tarea_sin_codigo(int socket_fd);
+void liberar_tarea(t_tarea* tarea);
 
-void* planificador(void* arg); 
+void* planificador(void* arg);
+
+int enviar_desalojo(int socket_worker);
+t_tarea* recibir_respuesta_desalojo(int socket_worker);
+
+int enviar_query_request(int socket_master, int prioridad, char* file_path);
+t_tarea* recibir_query_request(int socket_query);
+
+int enviar_resultado_tarea(int socket_master, t_tarea* tarea, bool exito);
+
+// Variables globales de sincronización (declaradas en utils.c)
+extern pthread_mutex_t mutex_tareas;
+extern pthread_mutex_t mutex_workers;
+extern pthread_mutex_t mutex_queries;
+extern pthread_cond_t cond_tareas;
+
+int reenviar_resultado_query(int socket_query, int cod_op, t_tarea* tarea);
 
 #endif /* UTILS_H_ */
