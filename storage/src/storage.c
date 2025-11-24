@@ -56,9 +56,9 @@ void crear_dir_files();
 int leer_superblock();
 
 
-void iniciar_config_storage()
+void iniciar_config_storage(char* ruta_config)
 {
-    storage_config = config_create("storage.config");
+    storage_config = config_create(ruta_config);
     if (storage_config == NULL)
     {
         perror("No se pudo generar config");
@@ -1652,7 +1652,7 @@ finalizar:
 
 int main(int argc, char *argv[])
 {
-    iniciar_config_storage();
+    iniciar_config_storage(argv[1]);
     iniciar_logger_storage();
     leer_config();
     logear_config();

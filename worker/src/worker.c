@@ -25,9 +25,9 @@ t_log *worker_logger = NULL;
 
 t_contexto_ejecucion *contexto_global = NULL;
 
-void iniciar_config_storage()
+void iniciar_config_storage(char* ruta_config)
 {
-    worker_config = config_create("worker.config");
+    worker_config = config_create(ruta_config);
     if (worker_config == NULL)
     {
         perror("No se pudo generar config");
@@ -81,7 +81,7 @@ int main(int argc, char *argv[])
     int handshake = 1;
     int cod_op_bloque = TAM_BLOQUE;
 
-    iniciar_config_storage();
+    iniciar_config_storage(argv[1]);
     leer_config();
     iniciar_logger_storage();
     inicializar_tablas_paginas();

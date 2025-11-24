@@ -17,7 +17,7 @@ int main(int argc, char *argv[])
     int queryId = 0;
     int workerId = 0;
 
-    config = config_create("master.config");
+    config = config_create(argv[1]);
     char *log_level = config_get_string_value(config, "LOG_LEVEL");
     logger = log_create("master.log", "log", 1, parse_level(log_level));
     algoritmo = config_get_string_value(config, "ALGORITMO_PLANIFICACION");
