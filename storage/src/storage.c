@@ -12,7 +12,8 @@
 #include <dirent.h>
 #include <stdbool.h>
 #include <commons/string.h>
-#include <openssl/md5.h>
+//#include <openssl/md5.h>
+#include <commons/crypto.h>
 
 #define HASH_HEX_LENGTH 32
 
@@ -105,6 +106,12 @@ void iniciar_directorios_archivos()
     mkdir(punto_montaje, 0777);
     if (strcasecmp(fresh_start, "TRUE") == 0){
         log_info(storage_logger, "Inicializando FileSystem desde cero");
+        //Elimino fs anterior
+        char cmd[600];
+        snprintf(cmd, sizeof(cmd), "rm -rf %s/*", punto_montaje);
+        system(cmd);
+        log_info(storage_logger, "fs anterior eliminado");
+
         crear_superblock();
         crear_bitmap();
         crear_blocks_hash_index();
@@ -1320,7 +1327,7 @@ finalizar:
     return NULL;
 }
 
-
+//TODO modificar aca
 int calcular_hash_archivo_md5(const char *path, char *output_hash) {
     int fd = open(path, O_RDONLY);
     if (fd < 0) {
@@ -1346,14 +1353,25 @@ int calcular_hash_archivo_md5(const char *path, char *output_hash) {
 
     log_info(storage_logger, "calcular_hash: Leídos %zd bytes de %s", bytes_read, path);
 
-    // Usar OpenSSL MD5 directamente en lugar de crypto_md5 de commons
-    unsigned char hash_bytes[MD5_DIGEST_LENGTH];
+    char *hash = crypto_md5(buffer, (size_t)bytes_read);
+    free(buffer);
+
+    if (!hash) {
+        log_error(storage_logger, "calcular_hash: crypto_md5 devolvió NULL");
+        return -1;
+    }
+
+    strcpy(output_hash, hash);
+
+    free(hash);
+
+    return 0;
+
+    /*unsigned char hash_bytes[MD5_DIGEST_LENGTH];
     MD5(buffer, bytes_read, hash_bytes);
     
-    // Liberar el buffer
     free(buffer);
     
-    // Convertir los bytes del hash a string hexadecimal
     for (int i = 0; i < MD5_DIGEST_LENGTH; i++) {
         sprintf(output_hash + (i * 2), "%02x", hash_bytes[i]);
     }
@@ -1361,7 +1379,7 @@ int calcular_hash_archivo_md5(const char *path, char *output_hash) {
     
     log_info(storage_logger, "calcular_hash: Hash MD5 calculado: %s", output_hash);
     
-    return 0;
+    return 0;*/
 }
 
 void actualizar_lista_bloques(t_config *meta, char **bloques) {
@@ -1426,6 +1444,11 @@ void *atender_delete(void *arg)
 
     // Recibir buffer completo
     void* buffer = malloc(buffer_size);
+    if (!buffer) {
+        log_error(logger, "DELETE: Sin memoria para buffer");
+        free(data);
+        return NULL;
+    }
     if (recv(fd_cliente, buffer, buffer_size, MSG_WAITALL) <= 0) {
         log_error(logger, "DELETE: Error al recibir buffer");
         free(buffer);
@@ -1439,7 +1462,7 @@ void *atender_delete(void *arg)
     memcpy(&len_file_tag, buffer + desplazamiento, sizeof(int));
     desplazamiento += sizeof(int);
 
-    char* file_tag = malloc(len_file_tag);
+    char* file_tag = malloc(len_file_tag + 1); //aseguro desplazamiento
     memcpy(file_tag, buffer + desplazamiento, len_file_tag);
 
     log_info(logger, "DELETE: file_tag='%s'", file_tag);
@@ -1483,33 +1506,44 @@ void *atender_delete(void *arg)
         goto finalizar;
     }
 
+    //obtengo el directorio de bloques fisicos de ese tag
+    char path_logical_dir[512];
+    snprintf(path_logical_dir, sizeof(path_logical_dir), "%s/logical_blocks", path_tag);
+
      for (int i = 0; bloques[i] != NULL; i++) {
         int bloque_fisico = atoi(bloques[i]);
 
-        char path_block_fisico[512];
-        snprintf(path_block_fisico, sizeof(path_block_fisico),
-                 "%s/physical_blocks/block%04d.dat", punto_montaje, bloque_fisico);
+        char path_logical_block[512];
+        snprintf(path_logical_block, sizeof(path_logical_block),
+                 "%s/%06d.dat", path_logical_dir, i);
 
+        if (unlink(path_logical_block) == 0) {
+            log_info(logger, "##<QUERY_ID> - %s:%s Se eliminó el hard link del bloque lógico %d al bloque físico %d", nombre, tag, i, bloque_fisico);
+        } else {
+            log_error(logger, "DELETE: No se pudo unlinkear %s", path_logical_block);
+        }
+
+        char path_block_fisico[512];
+        snprintf(path_block_fisico, sizeof(path_block_fisico), "%s/physical_blocks/block%04d.dat", punto_montaje, bloque_fisico);
         struct stat st;
         if (stat(path_block_fisico, &st) == -1) {
             log_error(logger, "Error leyendo estado del bloque físico %s", path_block_fisico);
             continue;
         }
 
+        //si es 1, solo lo referencia el archivo fisico
         if (st.st_nlink == 1 && bloque_fisico != 0) {
             bitarray_clean_bit(bitmap, bloque_fisico);
             msync(bitmap_mmap_ptr, bitmap_bytes, MS_SYNC);
             log_info(logger, "##<QUERY_ID> - Bloque Físico Liberado - Número de Bloque: %d", bloque_fisico);
         }
-
-        log_info(logger, "##<QUERY_ID> - %s:%s Se eliminó el hard link del bloque lógico %d al bloque físico %d",
-                 nombre, tag, i, bloque_fisico);
     }
+
+    config_destroy(metadata);
 
     eliminar_directorio_recursivo(path_tag);
     log_info(logger, "##<QUERY_ID> - Tag Eliminado %s:%s", nombre, tag);
 
-    config_destroy(metadata);
     send(fd_cliente, &codigo_success, sizeof(int), 0);
 
 finalizar:
