@@ -13,7 +13,9 @@
 
 void *serializar_paquete(t_paquete *paquete, int bytes)
 {
-	void *magic = malloc(bytes);
+	CHECK_NULL(paquete, "paquere NULL");
+    CHECK_NULL(paquete -> buffer, "paquete -> buffer NULL");    
+    void *magic = malloc(bytes);
 	int desplazamiento = 0;
 
 	memcpy(magic + desplazamiento, &(paquete->codigo_operacion), sizeof(int));
@@ -36,17 +38,28 @@ int crear_conexion(char *ip, char *puerto)
 	hints.ai_socktype = SOCK_STREAM;
 	hints.ai_flags = AI_PASSIVE;
 
-	getaddrinfo(ip, puerto, &hints, &server_info);
+    int res = getaddrinfo(ip, puerto, &hints, &server_info);
+    if(res != 0)
+    {
+        frpintf(stderr, "getaddrinfo: %s\n", gai_strerror(res));
+        exit(EXIT_FAILURE);
+    }
+
+	// getaddrinfo(ip, puerto, &hints, &server_info);
 
 	// Ahora vamos a crear el socket.
-	int socket_cliente = 0;
+	/*int socket_cliente = 0;
 	// cambie NULL por ip
 	int error = getaddrinfo(ip, puerto, &hints, &server_info);
-	error_show("%s", strerror(error));
+	error_show("%s", strerror(error)); */
 
-	socket_cliente = socket(server_info->ai_family,
+	int socket_cliente = socket(server_info->ai_family,
 							server_info->ai_socktype,
 							server_info->ai_protocol);
+    
+    CHECK_NEG1(socket_cliente, "socket");
+
+    CHECK_NEG1(connect(socket_cliente, server_info->ai_addr, server_info->ai_addrlen),"connect");
 
 	// Ahora que tenemos el socket, vamos a conectarlo
 
@@ -60,110 +73,136 @@ int crear_conexion(char *ip, char *puerto)
 
 void enviar_mensaje(char *mensaje, int socket_cliente)
 {
-	t_paquete *paquete = malloc(sizeof(t_paquete));
+    CHECK_NULL(mensaje, "mensaje NULL");
 
-	paquete->codigo_operacion = MENSAJE;
-	paquete->buffer = malloc(sizeof(t_buffer));
-	paquete->buffer->size = strlen(mensaje) + 1;
-	paquete->buffer->stream = malloc(paquete->buffer->size);
-	memcpy(paquete->buffer->stream, mensaje, paquete->buffer->size);
+    t_paquete *paquete = malloc(sizeof(t_paquete));
+    CHECK_NULL(paquete, "malloc paquete");
 
-	int bytes = paquete->buffer->size + 2 * sizeof(int);
+    paquete->codigo_operacion = MENSAJE;
+    paquete->buffer = malloc(sizeof(t_buffer));
+    CHECK_NULL(paquete->buffer, "malloc paquete->buffer");
 
-	void *a_enviar = serializar_paquete(paquete, bytes);
+    paquete->buffer->size = strlen(mensaje) + 1;
 
-	send(socket_cliente, a_enviar, bytes, 0);
+    paquete->buffer->stream = malloc(paquete->buffer->size);
+    CHECK_NULL(paquete->buffer->stream, "malloc buffer->stream");
 
-	free(a_enviar);
-	eliminar_paquete(paquete);
+    memcpy(paquete->buffer->stream, mensaje, paquete->buffer->size);
+
+    int bytes = paquete->buffer->size + 2 * sizeof(int);
+
+    void *a_enviar = serializar_paquete(paquete, bytes);
+    CHECK_NULL(a_enviar, "serializar_paquete");
+
+    CHECK_NEG1(send(socket_cliente, a_enviar, bytes, 0), "send mensaje");
+
+    free(a_enviar);
+    eliminar_paquete(paquete);
 }
 
 void crear_buffer(t_paquete *paquete)
 {
-	paquete->buffer = malloc(sizeof(t_buffer));
-	paquete->buffer->size = 0;
-	paquete->buffer->stream = NULL;
+    CHECK_NULL(paquete, "paquete NULL");
+    paquete->buffer = malloc(sizeof(t_buffer));
+    CHECK_NULL(paquete->buffer, "malloc buffer");
+
+    paquete->buffer->size = 0;
+    paquete->buffer->stream = NULL;
 }
 
 t_paquete *crear_paquete(void)
 {
-	t_paquete *paquete = malloc(sizeof(t_paquete));
-	paquete->codigo_operacion = PAQUETE;
-	crear_buffer(paquete);
-	return paquete;
-}
+    t_paquete *paquete = malloc(sizeof(t_paquete));
+    CHECK_NULL(paquete, "malloc paquete");
 
+    paquete->codigo_operacion = PAQUETE;
+    crear_buffer(paquete);
+    return paquete;
+}
 void agregar_a_paquete(t_paquete *paquete, void *valor, int tamanio)
 {
-	paquete->buffer->stream = realloc(paquete->buffer->stream, paquete->buffer->size + tamanio + sizeof(int));
+    CHECK_NULL(paquete, "paquete NULL");
+    CHECK_NULL(paquete->buffer, "paquete->buffer NULL");
 
-	memcpy(paquete->buffer->stream + paquete->buffer->size, &tamanio, sizeof(int));
-	memcpy(paquete->buffer->stream + paquete->buffer->size + sizeof(int), valor, tamanio);
+    paquete->buffer->stream = realloc(paquete->buffer->stream,
+                                      paquete->buffer->size + tamanio + sizeof(int));
+    CHECK_NULL(paquete->buffer->stream, "realloc agregar_a_paquete");
 
-	paquete->buffer->size += tamanio + sizeof(int);
+    memcpy(paquete->buffer->stream + paquete->buffer->size, &tamanio, sizeof(int));
+    memcpy(paquete->buffer->stream + paquete->buffer->size + sizeof(int), valor, tamanio);
+
+    paquete->buffer->size += tamanio + sizeof(int);
 }
 
 void enviar_paquete(t_paquete *paquete, int socket_cliente)
 {
-	int bytes = paquete->buffer->size + 2 * sizeof(int);
-	void *a_enviar = serializar_paquete(paquete, bytes);
+    CHECK_NULL(paquete, "paquete NULL");
 
-	send(socket_cliente, a_enviar, bytes, 0);
+    int bytes = paquete->buffer->size + 2 * sizeof(int);
+    void *a_enviar = serializar_paquete(paquete, bytes);
+    CHECK_NULL(a_enviar, "serializar_paquete");
 
-	free(a_enviar);
+    CHECK_NEG1(send(socket_cliente, a_enviar, bytes, 0), "send paquete");
+
+    free(a_enviar);
 }
 
 void eliminar_paquete(t_paquete *paquete)
 {
-	free(paquete->buffer->stream);
-	free(paquete->buffer);
-	free(paquete);
+    if (!paquete)
+        return;
+
+    if (paquete->buffer)
+    {
+        free(paquete->buffer->stream);
+        free(paquete->buffer);
+    }
+    free(paquete);
 }
 
 void liberar_conexion(int socket_cliente)
 {
-	close(socket_cliente);
+    CHECK_NEG1(close(socket_cliente), "close conexion");
 }
 
 t_log *iniciar_logger(void)
 {
-	t_log *nuevo_logger = NULL;
-
-	return nuevo_logger;
+    return NULL;
 }
 
 t_config *iniciar_config(void)
 {
-	t_config *nuevo_config = NULL;
-
-	return nuevo_config;
+    return NULL;
 }
 
 void terminar_programa(int conexion, t_log *logger, t_config *config)
 {
-	config_destroy(config);
-	log_destroy(logger);
-	close(conexion);
+    if (config)
+        config_destroy(config);
+    if (logger)
+        log_destroy(logger);
+
+    if (conexion >= 0)
+        close(conexion);
 }
 
-void paquete(int conexion)
+vvoid paquete(int conexion)
 {
-	char *leido;
-	t_paquete *paquete;
-	paquete = NULL;
+    char *leido;
+    t_paquete *paquete;
+    paquete = NULL;
 
-	leido = readline("> ");
-	if (strcmp(leido, "\0"))
-	{
-		// cambie el & del leido y cambie el sizeof por un strlen
-		int bytes = send(conexion, leido, strlen(leido) + 1, 0);
-		if (bytes == -1)
-		{
-			printf("fallo el envio del paquete");
-		}
-	}
-	free(leido);
-	free(paquete);
+    leido = readline("> ");
+    CHECK_NULL(leido, "readline");
+
+    if (strcmp(leido, "\0"))
+    {
+        int bytes = send(conexion, leido, strlen(leido) + 1, 0);
+        CHECK_NEG1(bytes, "send paquete()");
+    }
+
+    free(leido);
+    free(paquete);
 }
 
 // parte servidor
@@ -172,120 +211,144 @@ t_log *logger;
 
 int iniciar_servidor(char *puerto)
 {
-	char *puerto_a_usar = (puerto != NULL) ? puerto : PUERTO;
+    char *puerto_a_usar = (puerto != NULL) ? puerto : PUERTO;
 
-	int socket_servidor;
-	struct addrinfo hints, *servinfo; // Borre un *p
+    int socket_servidor;
+    struct addrinfo hints, *servinfo;
 
-	memset(&hints, 0, sizeof(hints));
-	hints.ai_family = AF_INET;
-	hints.ai_socktype = SOCK_STREAM;
-	hints.ai_flags = AI_PASSIVE;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_flags = AI_PASSIVE;
 
-	int error = getaddrinfo(NULL, puerto_a_usar, &hints, &servinfo);
-	error_show("%s", strerror(error));
+    int res = getaddrinfo(NULL, puerto_a_usar, &hints, &servinfo);
+    if (res != 0)
+    {
+        fprintf(stderr, "getaddrinfo: %s\n", gai_strerror(res));
+        exit(EXIT_FAILURE);
+    }
 
-	socket_servidor = socket(servinfo->ai_family,
-							 servinfo->ai_socktype,
-							 servinfo->ai_protocol);
+    socket_servidor = socket(servinfo->ai_family,
+                             servinfo->ai_socktype,
+                             servinfo->ai_protocol);
+    CHECK_NEG1(socket_servidor, "socket servidor");
 
-	// Creamos el socket de escucha del servidor
+    CHECK_NEG1(setsockopt(socket_servidor, SOL_SOCKET, SO_REUSEPORT, &(int){1}, sizeof(int)),
+               "setsockopt");
 
-	error = setsockopt(socket_servidor, SOL_SOCKET, SO_REUSEPORT, &(int){1}, sizeof(int));
-	error_show("%s", strerror(error));
+    CHECK_NEG1(bind(socket_servidor, servinfo->ai_addr, servinfo->ai_addrlen),
+               "bind");
 
-	// Asociamos el socket a un puerto
+    CHECK_NEG1(listen(socket_servidor, SOMAXCONN), "listen");
 
-	error = bind(socket_servidor, servinfo->ai_addr, servinfo->ai_addrlen);
-	error_show("%s", strerror(error));
-
-	// Escuchamos las conexiones entrantes
-
-	error = listen(socket_servidor, SOMAXCONN);
-	error_show("%s", strerror(error));
-	freeaddrinfo(servinfo);
-	return socket_servidor;
+    freeaddrinfo(servinfo);
+    return socket_servidor;
 }
 
 int esperar_cliente(int socket_servidor)
 {
+    int socket_cliente = accept(socket_servidor, NULL, NULL);
+    CHECK_NEG1(socket_cliente, "accept");
 
-	// Aceptamos un nuevo cliente
-	int socket_cliente = accept(socket_servidor, NULL, NULL);
-	t_log *logger = log_create("tp.log", "log", 1, LOG_LEVEL_INFO);
-	log_info(logger, "Se conecto un cliente!");
-	log_destroy(logger);
-	return socket_cliente;
+    t_log *logger = log_create("tp.log", "log", 1, LOG_LEVEL_INFO);
+    if (logger)
+    {
+        log_info(logger, "Se conecto un cliente!");
+        log_destroy(logger);
+    }
+
+    return socket_cliente;
 }
 
 int recibir_operacion(int socket_cliente)
 {
-	int cod_op;
-	if (recv(socket_cliente, &cod_op, sizeof(int), MSG_WAITALL) > 0)
-		return cod_op;
-	else
-	{
-		close(socket_cliente);
-		return -1;
-	}
+    int cod_op;
+    int ret = recv(socket_cliente, &cod_op, sizeof(int), MSG_WAITALL);
+
+    if (ret == -1)
+    {
+        perror("recv recibir_operacion");
+        close(socket_cliente);
+        return -1;
+    }
+    else if (ret == 0)
+    {
+        close(socket_cliente);
+        return -1;
+    }
+
+    return cod_op;
 }
 
 void *recibir_buffer(int *size, int socket_cliente)
 {
-	void *buffer;
+    int ret = recv(socket_cliente, size, sizeof(int), MSG_WAITALL);
+    CHECK_NEG1(ret, "recv tamaño buffer");
 
-	recv(socket_cliente, size, sizeof(int), MSG_WAITALL);
-	buffer = malloc(*size);
-	recv(socket_cliente, buffer, *size, MSG_WAITALL);
+    void *buffer = malloc(*size);
+    CHECK_NULL(buffer, "malloc recibir_buffer");
 
-	return buffer;
+    ret = recv(socket_cliente, buffer, *size, MSG_WAITALL);
+    CHECK_NEG1(ret, "recv contenido buffer");
+
+    return buffer;
 }
 
 void recibir_mensaje(int socket_cliente)
 {
-	int size;
-	char *buffer = recibir_buffer(&size, socket_cliente);
-	log_info(logger, "Me llego el mensaje %s", buffer);
-	free(buffer);
+    int size;
+    char *buffer = recibir_buffer(&size, socket_cliente);
+    CHECK_NULL(buffer, "buffer recibir_mensaje");
+
+    log_info(logger, "Me llego el mensaje %s", buffer);
+    free(buffer);
 }
 
 t_list *recibir_paquete(int socket_cliente)
 {
-	int size;
-	int desplazamiento = 0;
-	void *buffer;
-	t_list *valores = list_create();
-	int tamanio;
+    int size;
+    int desplazamiento = 0;
+    void *buffer = recibir_buffer(&size, socket_cliente);
+    CHECK_NULL(buffer, "buffer recibir_paquete");
 
-	buffer = recibir_buffer(&size, socket_cliente);
-	while (desplazamiento < size)
-	{
-		memcpy(&tamanio, buffer + desplazamiento, sizeof(int));
-		desplazamiento += sizeof(int);
-		char *valor = malloc(tamanio);
-		memcpy(valor, buffer + desplazamiento, tamanio);
-		desplazamiento += tamanio;
-		list_add(valores, valor);
-	}
-	free(buffer);
-	return valores;
+    t_list *valores = list_create();
+    CHECK_NULL(valores, "list_create recibir_paquete");
+
+    int tamanio;
+
+    while (desplazamiento < size)
+    {
+        memcpy(&tamanio, buffer + desplazamiento, sizeof(int));
+        desplazamiento += sizeof(int);
+
+        char *valor = malloc(tamanio);
+        CHECK_NULL(valor, "malloc valor recibir_paquete");
+
+        memcpy(valor, buffer + desplazamiento, tamanio);
+        desplazamiento += tamanio;
+
+        list_add(valores, valor);
+    }
+
+    free(buffer);
+    return valores;
 }
 
-// funciones para el log_level
+// nivel del log
 
 t_log_level parse_level(char *level_str)
 {
-	if (strcmp(level_str, "INFO") == 0)
-		return LOG_LEVEL_INFO;
-	if (strcmp(level_str, "DEBUG") == 0)
-		return LOG_LEVEL_DEBUG;
-	if (strcmp(level_str, "ERROR") == 0)
-		return LOG_LEVEL_ERROR;
-	if (strcmp(level_str, "TRACE") == 0)
-		return LOG_LEVEL_TRACE;
-	if (strcmp(level_str, "WARNING") == 0)
-		return LOG_LEVEL_WARNING;
-	return LOG_LEVEL_INFO; // default
+    if (strcmp(level_str, "INFO") == 0)
+        return LOG_LEVEL_INFO;
+    if (strcmp(level_str, "DEBUG") == 0)
+        return LOG_LEVEL_DEBUG;
+    if (strcmp(level_str, "ERROR") == 0)
+        return LOG_LEVEL_ERROR;
+    if (strcmp(level_str, "TRACE") == 0)
+        return LOG_LEVEL_TRACE;
+    if (strcmp(level_str, "WARNING") == 0)
+        return LOG_LEVEL_WARNING;
+    return LOG_LEVEL_INFO; //default
 }
 
 // funciones de atender cliente
@@ -361,37 +424,43 @@ void *atender_query(t_attend_client_data *arg)
     t_attend_client_data *data = (t_attend_client_data *)arg;
     int fd_cliente = data->socket_cliente;
     t_log *logger = data->logger;
-    
+
     t_tarea *solicitud = recibir_query_request(fd_cliente);
-    
+
     if (solicitud == NULL)
     {
-        log_error(logger, "Error al recibir solicitud del query control");
+        log_error(logger, "Error al recibir solicitud");
         close(fd_cliente);
         free(data);
         return NULL;
     }
-    
+
     solicitud->Id = arg->Id;
     solicitud->PC = 0;
     solicitud->fd_socket = fd_cliente;
-    
-    log_info(logger, "Se conecta un Query Control para Ejecutar la Query %s con prioridad %d id asignado %d nivel de multiprocesamiento %d", 
-             solicitud->file_path, solicitud->prioridad, solicitud->Id, list_size(data->lista_worker));
-    
+
+    log_info(logger, "Se conecta QueryControl para ejecutar %s con prioridad %d id=%d MP=%d",
+             solicitud->file_path,
+             solicitud->prioridad,
+             solicitud->Id,
+             list_size(data->lista_worker));
+
     pthread_mutex_lock(&mutex_tareas);
     list_add_in_index(data->lista_tareas, 0, solicitud);
     list_add_in_index(data->lista_query, 0, (void *)(intptr_t)fd_cliente);
     pthread_cond_signal(&cond_tareas);
     pthread_mutex_unlock(&mutex_tareas);
-    
-    log_info(logger, "Se agrega la Query %d con prioridad %d a la lista de tareas. Nivel de multiprocesamiento %d", 
-             solicitud->Id, solicitud->prioridad, list_size(data->lista_worker));
-    
+
+    log_info(logger, "Agregada Query %d con prioridad %d a tareas",
+             solicitud->Id, solicitud->prioridad);
+
     if (!strcmp(data->algoritmo, "AGING"))
     {
-        log_info(logger, "Se inicia el aging para la Query %d con prioridad %d", solicitud->Id, solicitud->prioridad);
+        log_info(logger, "Iniciando aging para Query %d", solicitud->Id);
+
         t_attend_client_data *data_aging = malloc(sizeof(t_attend_client_data));
+        CHECK_NULL(data_aging, "malloc aging");
+
         data_aging->tarea = solicitud;
         data_aging->tiempo = data->tiempo;
         data_aging->logger = data->logger;
@@ -399,7 +468,10 @@ void *atender_query(t_attend_client_data *arg)
         data_aging->Id = solicitud->Id;
 
         pthread_t thread_aging;
-        pthread_create(&thread_aging, NULL, (void *(*)(void *))aging_thread, data_aging);
+        CHECK_PTHREAD(pthread_create(&thread_aging, NULL,
+                                     (void *(*)(void *))aging_thread, data_aging),
+                      "pthread_create aging");
+
         pthread_detach(thread_aging);
     }
     
@@ -471,36 +543,29 @@ void *atender_query(t_attend_client_data *arg)
 // ✅ Versión por defecto (puede ser sobrescrita por implementaciones específicas en storage.c)
 void *atender_worker_storage_default(void *arg)
 {
-	t_attend_client_data_storage *data = (t_attend_client_data_storage *)arg;
-	int fd_cliente = data->socket_cliente;
-	t_log *logger = data->logger;
-	
-	// Enviar tamaño de bloque (handshake inicial)
-	log_info(logger, "Atendiendo a un nuevo WORKER - Enviando tamaño de bloque: %d", data->block_size);
-	int bytes = send(fd_cliente, &(data->block_size), sizeof(int), 0);
-	if (bytes == -1)
-	{
-		log_error(logger, "Fallo el envio del tamaño de bloque");
-		close(fd_cliente);
-		free(data);
-		return NULL;
-	}
-	
-	// Loop para procesar operaciones del Worker en la misma conexión
-	log_info(logger, "Worker conectado - esperando operaciones...");
-	
-	while (1)
-	{
-		int cod_op;
-		bytes = recv(fd_cliente, &cod_op, sizeof(int), MSG_WAITALL);
-		
-		if (bytes <= 0)
-		{
-			log_info(logger, "Worker desconectado");
-			break;
-		}
-		
-		log_info(logger, "Worker - Operación recibida: %d - Reenviando al main loop", cod_op);
+    t_attend_client_data_storage *data = (t_attend_client_data_storage *)arg;
+    int fd_cliente = data->socket_cliente;
+    t_log *logger = data->logger;
+
+    log_info(logger, "Atendiendo WORKER - Enviando block_size=%d", data->block_size);
+
+    CHECK_NEG1(send(fd_cliente, &(data->block_size), sizeof(int), 0),
+               "send block_size");
+
+    log_info(logger, "Worker conectado - esperando operaciones...");
+
+    while (1)
+    {
+        int cod_op;
+        int bytes = recv(fd_cliente, &cod_op, sizeof(int), MSG_WAITALL);
+
+        if (bytes <= 0)
+        {
+            log_info(logger, "Worker desconectado");
+            break;
+        }
+
+        log_info(logger, "Operación recibida del worker: %d", cod_op);
 		
 		// Reenviar el código de operación al sistema de procesamiento
 		// Esto simula una nueva conexión con el código ya leído
@@ -511,10 +576,11 @@ void *atender_worker_storage_default(void *arg)
 		break;  // Temporal: salir del loop hasta implementar handlers
 	}
 	
-	close(fd_cliente);
-	free(data);
-	return NULL;
+	CHECK_NEG1(close(fd_cliente), "close worker storage");
+    free(data);
+    return NULL;
 }
+
 
 // t_tarea* recibir_tarea(int socket_master) {
 //     t_tarea* tarea = malloc(sizeof(t_tarea));
@@ -613,16 +679,8 @@ void *recibir_resultado(void *arg)
     
     log_info(data->logger, "Recibiendo datos de tarea...");
     t_tarea *resultado = recibir_tarea(data->socket_cliente);
-    log_info(data->logger, "Tarea recibida: %p", (void*)resultado);
-    
-    if (!resultado)
-    {
-        log_error(data->logger, "Error al recibir tarea de resultado");
-        close(data->socket_cliente);
-        liberar_tarea(data->tarea);
-        free(data);
-        return NULL;
-    }
+    CHECK_NULL(resultado, "recibir_tarea resultado");
+
     
     int tarea_id = resultado->Id;
     int resultado_pc = resultado->PC;
@@ -681,6 +739,8 @@ void *recibir_resultado(void *arg)
                      resultado->Id, resultado->prioridad);
             
             t_attend_client_data *data_aging = malloc(sizeof(t_attend_client_data));
+            CHECK_NULL(data_aging, "malloc data_aging");
+            
             data_aging->tarea = resultado;
             data_aging->tiempo = data->tiempo;
             data_aging->logger = data->logger;
@@ -688,8 +748,12 @@ void *recibir_resultado(void *arg)
             data_aging->algoritmo = data->algoritmo;
             
             pthread_t hilo_aging;
-            pthread_create(&hilo_aging, NULL, (void *(*)(void *))aging_thread, data_aging);
+            CHECK_PTHREAD(pthread_create(&hilo_aging, NULL,
+                                         (void *(*)(void *))aging_thread, data_aging),
+                          "pthread_create aging");
+
             pthread_detach(hilo_aging);
+        
         }
         
         // Señalizar que hay una tarea en cola
@@ -867,6 +931,9 @@ void *algoritmo_fifo(t_attend_client_data *arg)
     // Recibir resultado de la tarea
     pthread_t hilo_resultado;
     t_attend_client_data_result *resultado_data = malloc(sizeof(t_attend_client_data_result));
+    CHECK_NULL(resultado_data, "malloc resultado fifo");
+
+
     resultado_data->socket_cliente = socket_worker;
     resultado_data->tarea = tarea;
     resultado_data->logger = arg->logger;
@@ -876,7 +943,8 @@ void *algoritmo_fifo(t_attend_client_data *arg)
     resultado_data->tiempo = arg->tiempo;
     resultado_data->algoritmo = arg->algoritmo;
 
-    pthread_create(&hilo_resultado, NULL, (void *)recibir_resultado, (void *)resultado_data);
+    CHECK_PTHREAD(pthread_create(&hilo_resultado, NULL, (void *)recibir_resultado, resultado_data), "pthread_create recibir_resultado FIFO");
+
     pthread_detach(hilo_resultado);
     
     return NULL;
@@ -912,11 +980,15 @@ void *algoritmo_aging(t_attend_client_data *arg)
     
     // ✅ Flag compartida para indicar cuando la tarea termina
     bool *tarea_completada = malloc(sizeof(bool));
+    CHECK_NULL(tarea_completada, "malloc tarea_completada aging");
     *tarea_completada = false;
     
     // Desalojo
     pthread_t hilo_desalojo;
     t_attend_client_data_desalojo *desalojo_data = malloc(sizeof(t_attend_client_data_desalojo));
+    CHECK_NULL(desalojo_data, "malloc desalojo_data");
+
+
     desalojo_data->socket_cliente = socket_worker;
     desalojo_data->lista_tareas = arg->lista_tareas;
     desalojo_data->tarea_id = tarea->Id;              // ✅ Solo el ID
@@ -925,7 +997,8 @@ void *algoritmo_aging(t_attend_client_data *arg)
 	desalojo_data->tiempo_desalojo = arg->tiempo;
     desalojo_data->tarea_completada = tarea_completada; // ✅ Flag compartida
 
-    pthread_create(&hilo_desalojo, NULL, (void *)desalojo_worker, (void *)desalojo_data);
+    CHECK_PTHREAD(pthread_create(&hilo_desalojo, NULL, (void *)desalojo_worker, desalojo_data), "pthread_create desalojo aging");
+
     pthread_detach(hilo_desalojo);
     
     log_info(arg->logger, "Hilo de desalojo creado para tarea ID %d", tarea->Id);
@@ -933,6 +1006,8 @@ void *algoritmo_aging(t_attend_client_data *arg)
     // Recibir resultado de la tarea
     pthread_t hilo_resultado;
     t_attend_client_data_result *resultado_data = malloc(sizeof(t_attend_client_data_result));
+    CHECK_NULL(resultado_data, "malloc resultado_data aging");
+
     resultado_data->socket_cliente = socket_worker;
     resultado_data->tarea = tarea;
     resultado_data->logger = arg->logger;
@@ -942,7 +1017,7 @@ void *algoritmo_aging(t_attend_client_data *arg)
     resultado_data->tiempo = arg->tiempo;                // ✅ Para aging de tareas desalojadas
     resultado_data->algoritmo = arg->algoritmo;          // ✅ Para saber si reiniciar aging
 
-    pthread_create(&hilo_resultado, NULL, (void *)recibir_resultado, (void *)resultado_data);
+     CHECK_PTHREAD(pthread_create(&hilo_resultado, NULL, (void *)recibir_resultado, resultado_data), "pthread_create recibir_resultado AGING");
     pthread_detach(hilo_resultado);
     
     return NULL;
@@ -1011,119 +1086,85 @@ void liberar_tarea(t_tarea *tarea)
 	}
 }
 
+
 int enviar_tarea(int socket_worker, t_tarea *tarea)
 {
     int ret;
 
-	int cod_op = TAREA;
-	ret = send(socket_worker, &cod_op, sizeof(int), 0);
-	if (ret <= 0)
-		return -1;
+    int cod_op = TAREA;
+    ret = send(socket_worker, &cod_op, sizeof(int), 0);
+    CHECK_NEG1(ret, "send cod_op TAREA");
 
     ret = send(socket_worker, &(tarea->prioridad), sizeof(int), 0);
-    if (ret <= 0)
-        return -1;
+    CHECK_NEG1(ret, "send prioridad tarea");
 
     ret = send(socket_worker, &(tarea->fd_socket), sizeof(int), 0);
-    if (ret <= 0)
-        return -1;
+    CHECK_NEG1(ret, "send fd_socket tarea");
 
     ret = send(socket_worker, &(tarea->Id), sizeof(int), 0);
-    if (ret <= 0)
-        return -1;
+    CHECK_NEG1(ret, "send Id tarea");
 
     ret = send(socket_worker, &(tarea->PC), sizeof(int), 0);
-    if (ret <= 0)
-        return -1;
+    CHECK_NEG1(ret, "send PC tarea");
 
     int len = strlen(tarea->file_path) + 1;
+
     ret = send(socket_worker, &len, sizeof(int), 0);
-    if (ret <= 0)
-        return -1;
+    CHECK_NEG1(ret, "send len file_path");
 
     ret = send(socket_worker, tarea->file_path, len, 0);
-    if (ret <= 0)
-        return -1;
+    CHECK_NEG1(ret, "send file_path");
 
     return 0;
 }
 
+
+
 t_tarea *recibir_tarea(int socket_master)
 {
     t_tarea *tarea = malloc(sizeof(t_tarea));
-    if (!tarea)
-        return NULL;
+    CHECK_NULL(tarea, "malloc recibir_tarea");
 
     int ret;
 
-    // 1. ✅ Leer código TAREA primero
     int cod_op;
     ret = recv(socket_master, &cod_op, sizeof(int), MSG_WAITALL);
-    if (ret <= 0 || cod_op != TAREA)
+    CHECK_NEG1(ret, "recv cod_op TAREA");
+
+    if (cod_op != TAREA)
     {
         free(tarea);
         return NULL;
     }
 
-    // 2. Recibir prioridad
     ret = recv(socket_master, &(tarea->prioridad), sizeof(int), MSG_WAITALL);
-    if (ret <= 0)
-    {
-        free(tarea);
-        return NULL;
-    }
+    CHECK_NEG1(ret, "recv prioridad tarea");
 
-    // 3. Recibir fd_socket
     ret = recv(socket_master, &(tarea->fd_socket), sizeof(int), MSG_WAITALL);
-    if (ret <= 0)
-    {
-        free(tarea);
-        return NULL;
-    }
+    CHECK_NEG1(ret, "recv fd_socket tarea");
 
-    // 4. Recibir Id
     ret = recv(socket_master, &(tarea->Id), sizeof(int), MSG_WAITALL);
-    if (ret <= 0)
-    {
-        free(tarea);
-        return NULL;
-    }
+    CHECK_NEG1(ret, "recv Id tarea");
 
-    // 5. Recibir PC
     ret = recv(socket_master, &(tarea->PC), sizeof(int), MSG_WAITALL);
-    if (ret <= 0)
-    {
-        free(tarea);
-        return NULL;
-    }
+    CHECK_NEG1(ret, "recv PC tarea");
 
-    // 6. Recibir longitud del file_path
     int len;
     ret = recv(socket_master, &len, sizeof(int), MSG_WAITALL);
-    if (ret <= 0 || len <= 0 || len > 1024)
+    CHECK_NEG1(ret, "recv len file_path");
+
+    if (len <= 0 || len > 1024)
     {
         free(tarea);
         return NULL;
     }
 
-    // 7. Reservar memoria para file_path
     tarea->file_path = malloc(len);
-    if (!tarea->file_path)
-    {
-        free(tarea);
-        return NULL;
-    }
+    CHECK_NULL(tarea->file_path, "malloc file_path");
 
-    // 8. Recibir file_path
     ret = recv(socket_master, tarea->file_path, len, MSG_WAITALL);
-    if (ret <= 0)
-    {
-        free(tarea->file_path);
-        free(tarea);
-        return NULL;
-    }
+    CHECK_NEG1(ret, "recv contenido file_path");
 
-    // 9. ✅ Asegurar terminación NULL
     tarea->file_path[len - 1] = '\0';
 
     return tarea;
@@ -1131,75 +1172,75 @@ t_tarea *recibir_tarea(int socket_master)
 
 int enviar_desalojo(int socket_worker)
 {
-	int cod_op = DESALOJO;
-	int bytes = send(socket_worker, &cod_op, sizeof(int), 0);
-	if (bytes <= 0)
-	{
-		return -1;
-	}
-	return 0;
-}
+    int cod_op = DESALOJO;
 
-t_tarea *recibir_respuesta_desalojo(int socket_worker)
-{
-	// El worker ya envió el código RESPUESTA_DESALOJO
-	// Solo recibimos la tarea con el PC actualizado
-	return recibir_tarea(socket_worker);
-}
-
-int enviar_query_request(int socket_master, int prioridad, char* file_path)
-{
-    int ret;
-
-    // Enviar prioridad
-    ret = send(socket_master, &prioridad, sizeof(int), 0);
-    if (ret <= 0)
-        return -1;
-
-    // Enviar longitud del file_path
-    int len = strlen(file_path) + 1;
-    ret = send(socket_master, &len, sizeof(int), 0);
-    if (ret <= 0)
-        return -1;
-
-    // Enviar file_path
-    ret = send(socket_master, file_path, len, 0);
-    if (ret <= 0)
-        return -1;
+    int bytes = send(socket_worker, &cod_op, sizeof(int), 0);
+    CHECK_NEG1(bytes, "send DESALOJO");
 
     return 0;
 }
 
-// Nueva función para recibir solicitud en el master (SIN código de operación)
-t_tarea* recibir_query_request(int socket_query)
+
+t_tarea *recibir_respuesta_desalojo(int socket_worker)
+{
+    return recibir_tarea(socket_worker);
+}
+
+int enviar_query_request(int socket_master, int prioridad, char *file_path)
+{
+    int ret;
+
+    ret = send(socket_master, &prioridad, sizeof(int), 0);
+    CHECK_NEG1(ret, "send prioridad query");
+
+    int len = strlen(file_path) + 1;
+
+    ret = send(socket_master, &len, sizeof(int), 0);
+    CHECK_NEG1(ret, "send len file_path query");
+
+    ret = send(socket_master, file_path, len, 0);
+    CHECK_NEG1(ret, "send file_path query");
+
+    return 0;
+}
+
+
+
+t_tarea *recibir_query_request(int socket_query)
 {
     t_tarea *tarea = malloc(sizeof(t_tarea));
+    CHECK_NULL(tarea, "malloc recibir_query_request");
 
-    // Recibir prioridad
-    if (recv(socket_query, &(tarea->prioridad), sizeof(int), MSG_WAITALL) <= 0)
+    int ret;
+
+    ret = recv(socket_query, &(tarea->prioridad), sizeof(int), MSG_WAITALL);
+    if (ret <= 0)
     {
         free(tarea);
         return NULL;
     }
 
-    // Recibir longitud del nombre de archivo
     int len;
-    if (recv(socket_query, &len, sizeof(int), MSG_WAITALL) <= 0)
+    ret = recv(socket_query, &len, sizeof(int), MSG_WAITALL);
+    if (ret <= 0)
     {
         free(tarea);
         return NULL;
     }
 
-    // Recibir nombre de archivo
     tarea->file_path = malloc(len);
-    if (recv(socket_query, tarea->file_path, len, MSG_WAITALL) <= 0)
+    CHECK_NULL(tarea->file_path, "malloc file_path query");
+
+    ret = recv(socket_query, tarea->file_path, len, MSG_WAITALL);
+    if (ret <= 0)
     {
         free(tarea->file_path);
         free(tarea);
         return NULL;
     }
 
-    // Inicializar otros campos (se asignarán después)
+    tarea->file_path[len - 1] = '\0';
+
     tarea->fd_socket = socket_query;
     tarea->Id = 0;
     tarea->PC = 0;
@@ -1207,202 +1248,135 @@ t_tarea* recibir_query_request(int socket_query)
     return tarea;
 }
 
-int reenviar_resultado_query(int socket_query, int cod_op, t_tarea* tarea)
+
+
+int reenviar_resultado_query(int socket_query, int cod_op, t_tarea *tarea)
 {
     int ret;
-    
-    // Enviar código de operación (PAQUETE o MENSAJE)
+
     ret = send(socket_query, &cod_op, sizeof(int), 0);
-    if (ret <= 0)
-        return -1;
-    
-    // Enviar código TAREA
+    CHECK_NEG1(ret, "send cod_op resultado");
+
     int cod_tarea = TAREA;
     ret = send(socket_query, &cod_tarea, sizeof(int), 0);
-    if (ret <= 0)
-        return -1;
-    
-    // Enviar datos de la tarea
+    CHECK_NEG1(ret, "send cod_tarea resultado");
+
     ret = send(socket_query, &(tarea->prioridad), sizeof(int), 0);
-    if (ret <= 0)
-        return -1;
+    CHECK_NEG1(ret, "send prioridad resultado");
 
     ret = send(socket_query, &(tarea->fd_socket), sizeof(int), 0);
-    if (ret <= 0)
-        return -1;
+    CHECK_NEG1(ret, "send fd_socket resultado");
 
     ret = send(socket_query, &(tarea->Id), sizeof(int), 0);
-    if (ret <= 0)
-        return -1;
+    CHECK_NEG1(ret, "send Id resultado");
 
     ret = send(socket_query, &(tarea->PC), sizeof(int), 0);
-    if (ret <= 0)
-        return -1;
+    CHECK_NEG1(ret, "send PC resultado");
 
     int len = strlen(tarea->file_path) + 1;
     ret = send(socket_query, &len, sizeof(int), 0);
-    if (ret <= 0)
-        return -1;
+    CHECK_NEG1(ret, "send len resultado");
 
     ret = send(socket_query, tarea->file_path, len, 0);
-    if (ret <= 0)
-        return -1;
+    CHECK_NEG1(ret, "send file_path resultado");
 
     return 0;
 }
 
+
 t_tarea *recibir_tarea_sin_codigo(int socket_cliente)
 {
     t_tarea *tarea = malloc(sizeof(t_tarea));
-    if (!tarea)
-        return NULL;
+    CHECK_NULL(tarea, "malloc recibir_tarea_sin_codigo");
 
     int ret;
 
-    // NO leer código TAREA (ya fue leído antes)
-
-    // Recibir prioridad
     ret = recv(socket_cliente, &(tarea->prioridad), sizeof(int), MSG_WAITALL);
-    if (ret <= 0)
-    {
-        free(tarea);
-        return NULL;
-    }
+    CHECK_NEG1(ret, "recv prioridad tarea sin codigo");
 
-    // Recibir fd_socket
     ret = recv(socket_cliente, &(tarea->fd_socket), sizeof(int), MSG_WAITALL);
-    if (ret <= 0)
-    {
-        free(tarea);
-        return NULL;
-    }
+    CHECK_NEG1(ret, "recv fd_socket tarea sin codigo");
 
-    // Recibir Id
     ret = recv(socket_cliente, &(tarea->Id), sizeof(int), MSG_WAITALL);
-    if (ret <= 0)
-    {
-        free(tarea);
-        return NULL;
-    }
+    CHECK_NEG1(ret, "recv Id tarea sin codigo");
 
-    // Recibir PC
     ret = recv(socket_cliente, &(tarea->PC), sizeof(int), MSG_WAITALL);
-    if (ret <= 0)
-    {
-        free(tarea);
-        return NULL;
-    }
+    CHECK_NEG1(ret, "recv PC tarea sin codigo");
 
-    // Recibir longitud del file_path
     int len;
     ret = recv(socket_cliente, &len, sizeof(int), MSG_WAITALL);
-    if (ret <= 0 || len <= 0 || len > 1024)
+    CHECK_NEG1(ret, "recv len file_path sin codigo");
+
+    if (len <= 0 || len > 1024)
     {
         free(tarea);
         return NULL;
     }
 
-    // Reservar memoria para file_path
     tarea->file_path = malloc(len);
-    if (!tarea->file_path)
-    {
-        free(tarea);
-        return NULL;
-    }
+    CHECK_NULL(tarea->file_path, "malloc file_path sin codigo");
 
-    // Recibir file_path
     ret = recv(socket_cliente, tarea->file_path, len, MSG_WAITALL);
-    if (ret <= 0)
-    {
-        free(tarea->file_path);
-        free(tarea);
-        return NULL;
-    }
+    CHECK_NEG1(ret, "recv contenido file_path sin codigo");
 
-    // Asegurar terminación en NULL
     tarea->file_path[len - 1] = '\0';
 
     return tarea;
 }
 
+
 int enviar_resultado_tarea(int socket_master, t_tarea *tarea, bool exito)
 {
     if (!tarea || !tarea->file_path)
     {
-        printf("[enviar_resultado_tarea] ERROR: tarea o file_path es NULL\n");
+        printf("[enviar_resultado_tarea] ERROR: tarea o file_path NULL\n");
         return -1;
     }
 
     int ret;
 
-    // 1. Enviar código según resultado (PAQUETE o MENSAJE)
     int cod_op = exito ? PAQUETE : MENSAJE;
-    printf("[enviar_resultado_tarea] Enviando cod_op=%d (%s) por socket %d\n", 
-           cod_op, exito ? "PAQUETE" : "MENSAJE", socket_master);
-    ret = send(socket_master, &cod_op, sizeof(int), 0);
-    if (ret <= 0) {
-        printf("[enviar_resultado_tarea] ERROR: send cod_op falló (ret=%d, errno=%d)\n", ret, errno);
-        return -1;
-    }
 
-    // 2. Enviar código TAREA
+    printf("[enviar_resultado_tarea] Enviando cod_op=%d (%s) por socket %d\n",
+           cod_op, exito ? "PAQUETE" : "MENSAJE", socket_master);
+
+    ret = send(socket_master, &cod_op, sizeof(int), 0);
+    CHECK_NEG1(ret, "send cod_op resultado_tarea");
+
     int cod_tarea = TAREA;
     printf("[enviar_resultado_tarea] Enviando cod_tarea=TAREA\n");
-    ret = send(socket_master, &cod_tarea, sizeof(int), 0);
-    if (ret <= 0) {
-        printf("[enviar_resultado_tarea] ERROR: send cod_tarea falló (ret=%d, errno=%d)\n", ret, errno);
-        return -1;
-    }
 
-    // 3. Enviar prioridad
+    ret = send(socket_master, &cod_tarea, sizeof(int), 0);
+    CHECK_NEG1(ret, "send cod_tarea resultado_tarea");
+
     printf("[enviar_resultado_tarea] Enviando prioridad=%d\n", tarea->prioridad);
     ret = send(socket_master, &(tarea->prioridad), sizeof(int), 0);
-    if (ret <= 0) {
-        printf("[enviar_resultado_tarea] ERROR: send prioridad falló (ret=%d, errno=%d)\n", ret, errno);
-        return -1;
-    }
+    CHECK_NEG1(ret, "send prioridad resultado_tarea");
 
-    // 4. Enviar fd_socket
     printf("[enviar_resultado_tarea] Enviando fd_socket=%d\n", tarea->fd_socket);
     ret = send(socket_master, &(tarea->fd_socket), sizeof(int), 0);
-    if (ret <= 0) {
-        printf("[enviar_resultado_tarea] ERROR: send fd_socket falló (ret=%d, errno=%d)\n", ret, errno);
-        return -1;
-    }
+    CHECK_NEG1(ret, "send fd_socket resultado_tarea");
 
-    // 5. Enviar Id
     printf("[enviar_resultado_tarea] Enviando Id=%d\n", tarea->Id);
     ret = send(socket_master, &(tarea->Id), sizeof(int), 0);
-    if (ret <= 0) {
-        printf("[enviar_resultado_tarea] ERROR: send Id falló (ret=%d, errno=%d)\n", ret, errno);
-        return -1;
-    }
+    CHECK_NEG1(ret, "send Id resultado_tarea");
 
-    // 6. Enviar PC
     printf("[enviar_resultado_tarea] Enviando PC=%d\n", tarea->PC);
     ret = send(socket_master, &(tarea->PC), sizeof(int), 0);
-    if (ret <= 0) {
-        printf("[enviar_resultado_tarea] ERROR: send PC falló (ret=%d, errno=%d)\n", ret, errno);
-        return -1;
-    }
+    CHECK_NEG1(ret, "send PC resultado_tarea");
 
-    // 7. Enviar longitud de file_path
     int len = strlen(tarea->file_path) + 1;
+
     printf("[enviar_resultado_tarea] Enviando len=%d\n", len);
     ret = send(socket_master, &len, sizeof(int), 0);
-    if (ret <= 0) {
-        printf("[enviar_resultado_tarea] ERROR: send len falló (ret=%d, errno=%d)\n", ret, errno);
-        return -1;
-    }
+    CHECK_NEG1(ret, "send len resultado_tarea");
 
-    // 8. Enviar file_path
     printf("[enviar_resultado_tarea] Enviando file_path='%s'\n", tarea->file_path);
     ret = send(socket_master, tarea->file_path, len, 0);
-    if (ret <= 0) {
-        printf("[enviar_resultado_tarea] ERROR: send file_path falló (ret=%d, errno=%d)\n", ret, errno);
-        return -1;
-    }
+    CHECK_NEG1(ret, "send file_path resultado_tarea");
 
-    printf("[enviar_resultado_tarea] ✅ Resultado enviado exitosamente\n");
+    printf("[enviar_resultado_tarea] ✅ Resultado enviado OK\n");
+
     return 0;
 }
+
