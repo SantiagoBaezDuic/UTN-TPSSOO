@@ -177,32 +177,32 @@ int reenviar_resultado_query(int socket_query, int cod_op, t_tarea* tarea);
 
 // VERIFICACION DE SYSCALLS
 
-#include <erno.h>
+#include <errno.h>
 #include <string.h>
 
-#define CHECK_NEG1(x, msg)
-do{
-	if((x) == -1){
-		perror(msg);
-		exit(EXIT_FAILURE);
-	} 
-} while(0)
+#define CHECK_NEG1(x, msg) \
+    do { \
+        if ((x) == -1) { \
+            perror(msg); \
+            exit(EXIT_FAILURE); \
+        } \
+    } while (0)
 
-#define CHECK_NULL(x, msg)
-do{
-	if((x) == NULL) {
-		perror(msg);
-		exit(EXIT_FAILURE);
-	}
-} while(0)
+#define CHECK_NULL(x, msg) \
+    do { \
+        if ((x) == NULL) { \
+            perror(msg); \
+            exit(EXIT_FAILURE); \
+        } \
+    } while (0)
 
-#define CHECK_PTHREAD(x, msg)
-do {
-	if((x) != 0) {
-		fprint(stderr, "%s: %s\n", msg, strerror(x));
-		exit(EXIT_FAILURE);
-	}
-} while(0)
+#define CHECK_PTHREAD(x, msg) \
+    do { \
+        if ((x) != 0) { \
+            fprintf(stderr, "%s: %s\n", msg, strerror(x)); \
+            exit(EXIT_FAILURE); \
+        } \
+    } while (0)
 
 
 #endif /* UTILS_H_ */

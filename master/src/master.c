@@ -113,8 +113,6 @@ int main(int argc, char *argv[])
             // Señalizar que hay un worker disponible
             pthread_cond_signal(&cond_tareas);
             
-            // Liberar thread_data porque no se usa en ningún hilo
-            free(thread_data);
             break;
             
         default:

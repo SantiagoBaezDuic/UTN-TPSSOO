@@ -41,7 +41,7 @@ int crear_conexion(char *ip, char *puerto)
     int res = getaddrinfo(ip, puerto, &hints, &server_info);
     if(res != 0)
     {
-        frpintf(stderr, "getaddrinfo: %s\n", gai_strerror(res));
+        fprintf(stderr, "getaddrinfo: %s\n", gai_strerror(res));
         exit(EXIT_FAILURE);
     }
 
@@ -62,9 +62,8 @@ int crear_conexion(char *ip, char *puerto)
     CHECK_NEG1(connect(socket_cliente, server_info->ai_addr, server_info->ai_addrlen),"connect");
 
 	// Ahora que tenemos el socket, vamos a conectarlo
-
-	error = connect(socket_cliente, server_info->ai_addr, server_info->ai_addrlen);
-	error_show("%s", strerror(error));
+    
+	
 
 	freeaddrinfo(server_info);
 
@@ -186,7 +185,7 @@ void terminar_programa(int conexion, t_log *logger, t_config *config)
         close(conexion);
 }
 
-vvoid paquete(int conexion)
+void paquete(int conexion)
 {
     char *leido;
     t_paquete *paquete;

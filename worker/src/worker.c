@@ -85,6 +85,7 @@ int main(int argc, char *argv[])
     leer_config();
     iniciar_logger_storage();
     inicializar_tablas_paginas();
+    logear_config();
 
     int conexion_storage = crear_conexion(ip_storage, puerto_storage);
 
@@ -346,6 +347,22 @@ int handle_write(char **tokens, int conexion_storage, t_log *worker_logger) {
     char* contenido = tokens[3];
     int tamanio_contenido = strlen(contenido);
     
+    // ✅ Validar parámetros ANTES de procesarlos
+    if (dir_base < 0) {
+        log_error(worker_logger, "WRITE: dir_base=%d es negativo", dir_base);
+        return -1;
+    }
+    
+    if (tamanio_contenido < 0) {
+        log_error(worker_logger, "WRITE: tamanio_contenido=%d es negativo", tamanio_contenido);
+        return -1;
+    }
+    
+    if (tamanio_contenido == 0) {
+        log_warning(worker_logger, "WRITE: contenido vacío, nada que escribir");
+        return 0;
+    }
+    
     // ✅ Extraer nombre de archivo y tag
     char **parts = string_split(file_tag, ":");
     if (!parts || !parts[0] || !parts[1]) {
@@ -361,6 +378,12 @@ int handle_write(char **tokens, int conexion_storage, t_log *worker_logger) {
     
     // ✅ Calcular páginas necesarias
     int tamanio_pagina = memoria_worker->tamanio_pagina;
+    if (tamanio_pagina <= 0) {
+        log_error(worker_logger, "WRITE: tamanio_pagina=%d inválido", tamanio_pagina);
+        string_array_destroy(parts);
+        return -1;
+    }
+    
     int pagina_inicio = dir_base / tamanio_pagina;
     int offset_inicio = dir_base % tamanio_pagina;
     int bytes_escritos = 0;
@@ -370,8 +393,24 @@ int handle_write(char **tokens, int conexion_storage, t_log *worker_logger) {
         int offset_pagina = (offset_inicio + bytes_escritos) % tamanio_pagina;
         int bytes_a_escribir = tamanio_pagina - offset_pagina;
         
+        // ✅ Validar que bytes_a_escribir sea válido
+        if (bytes_a_escribir <= 0) {
+            log_error(worker_logger, "WRITE: bytes_a_escribir=%d inválido (offset_pagina=%d, tamanio_pagina=%d)", 
+                      bytes_a_escribir, offset_pagina, tamanio_pagina);
+            string_array_destroy(parts);
+            return -1;
+        }
+        
         if (bytes_a_escribir > (tamanio_contenido - bytes_escritos)) {
             bytes_a_escribir = tamanio_contenido - bytes_escritos;
+        }
+        
+        // ✅ Validación final
+        if (bytes_a_escribir <= 0 || bytes_a_escribir > tamanio_contenido) {
+            log_error(worker_logger, "WRITE: bytes_a_escribir=%d fuera de rango (tamanio_contenido=%d)", 
+                      bytes_a_escribir, tamanio_contenido);
+            string_array_destroy(parts);
+            return -1;
         }
         
         // ✅ Buscar página en memoria (usar file_tag completo)
@@ -454,6 +493,8 @@ int handle_write(char **tokens, int conexion_storage, t_log *worker_logger) {
         bytes_escritos += bytes_a_escribir;
     }
     
+    string_array_destroy(parts);
+    
     pthread_mutex_lock(&contexto_global->mutex);
     int query_id = contexto_global->tarea_actual->Id;
     pthread_mutex_unlock(&contexto_global->mutex);
@@ -461,7 +502,6 @@ int handle_write(char **tokens, int conexion_storage, t_log *worker_logger) {
     log_info(worker_logger, "## Query %d: - Instrucción realizada: WRITE %s %d %d bytes", 
              query_id, file_tag, dir_base, tamanio_contenido);
     
-    string_array_destroy(parts);
     return 0;
 }
 
@@ -1122,5 +1162,5 @@ finalizar_ejecucion:
         enviar_respuesta_desalojo();
     }
 
-    pthread_exit(NULL);
+    // pthread_exit(NULL);
 }

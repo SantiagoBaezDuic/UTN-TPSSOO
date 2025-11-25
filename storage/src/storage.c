@@ -596,7 +596,7 @@ void *atender_truncate(void *arg)
                             break;
                         }
                     }
-                    config_destroy(meta_otro);
+                    // config_destroy(meta_otro);
                     if (sigue_usado) break;
                 }
                 closedir(dir_files);
