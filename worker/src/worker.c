@@ -570,28 +570,29 @@ int handle_read(char **tokens, int conexion_storage, t_log *worker_logger) {
         if (!pagina) {
             // ✅ Cargar página desde Storage (similar a WRITE)
             int marco = obtener_marco_libre(memoria_worker);
-            
-            if (marco == -1) {
-                entrada_pagina_t* victima = seleccionar_victima(replacement_algorithm);
-                
-                if (!victima) {
-                    log_error(worker_logger, "READ: No se pudo obtener marco ni seleccionar víctima");
-                    free(buffer_lectura);
-                    string_array_destroy(parts);
-                    return -1;
-                }
-                
-                if (flush_pagina_a_storage(victima, conexion_storage) != 0) {
-                    log_error(worker_logger, "READ: Error al hacer flush de página víctima");
-                    free(buffer_lectura);
-                    string_array_destroy(parts);
-                    return -1;
-                }
-                
-                marco = victima->marco;
-                victima->presente = 0;
-                list_remove_element(paginas_en_memoria, victima);
+
+        if (marco == -1) {
+            entrada_pagina_t* victima = seleccionar_victima(replacement_algorithm);
+
+            if (!victima) {
+                log_error(worker_logger, "READ: no hay marco libre ni víctima");
+                free(buffer_lectura);
+                string_array_destroy(parts);
+                return -1;
             }
+
+            // Solo flushea si la víctima está modificada
+            if (flush_pagina_a_storage(victima, conexion_storage) != 0) {
+                log_error(worker_logger, "READ: Error flush víctima");
+                free(buffer_lectura);
+                string_array_destroy(parts);
+                return -1;
+            }
+
+            marco = victima->marco;
+            victima->presente = 0;
+            list_remove_element(paginas_en_memoria, victima);
+        }
             
             // ✅ Validar que obtuvimos un marco válido
             if (marco < 0 || marco >= memoria_worker->cantidad_marcos) {

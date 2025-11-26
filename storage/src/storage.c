@@ -573,9 +573,11 @@ void *atender_truncate(void *arg)
 
             char path_logical[512];
             snprintf(path_logical, sizeof(path_logical),
-                     "%s/files/%s/BASE/logical_blocks/%06d.dat", punto_montaje, nombre_archivo, i);
+            "%s/files/%s/%s/logical_blocks/%06d.dat",
+            punto_montaje, nombre_archivo, tag, i);
+
             unlink(path_logical);
-            log_info(logger, "Bloque lógico eliminado: %s", path_logical);
+            log_info(logger, "Bloque lógico eliminado: %s", path_logical); 
 
             // Verifico si el bloque físico sigue referenciado
             bool sigue_usado = false;
