@@ -398,7 +398,7 @@ void *aging_thread(t_attend_client_data *arg)
         }
         
         // Reducir prioridad solo si es > 0
-        if (data->tarea->prioridad > 0)
+        if (data->tarea->prioridad > 0 && data->tiempo > 0)
         {
             data->tarea->prioridad -= 1;
             log_info(data->logger, "nueva prioridad tarea %d es: %d", data->tarea->Id, data->tarea->prioridad);
