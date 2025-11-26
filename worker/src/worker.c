@@ -169,6 +169,9 @@ int main(int argc, char *argv[])
             log_info(worker_logger, "Recibida tarea ID: %d, prioridad: %d, file: %s, PC: %d",
                      tarea->Id, tarea->prioridad, tarea->file_path, tarea->PC);
 
+            // ✅ Guardar el ID antes de que el hilo ejecutor libere la tarea
+            int tarea_id = tarea->Id;
+
             // ✅ Inicializar el contexto ANTES de crear los hilos
             pthread_mutex_lock(&contexto_global->mutex);
             contexto_global->tarea_actual = tarea;
@@ -200,7 +203,7 @@ int main(int argc, char *argv[])
             // Esperar a que termine (ya sea por completarse o por desalojo)
             pthread_join(thread_ejecutor, NULL);
 
-            log_info(worker_logger, "Hilo ejecutor terminado para tarea ID: %d", tarea->Id);
+            log_info(worker_logger, "Hilo ejecutor terminado para tarea ID: %d", tarea_id);
 
             // ✅ Detener el hilo de escucha de forma segura
             // Primero asegurar que ejecutando=false para que el hilo salga del loop
@@ -210,14 +213,11 @@ int main(int argc, char *argv[])
             
             // Ahora esperar a que el hilo de escucha termine naturalmente (timeout de 1s en select)
             pthread_join(thread_escucha, NULL);
-            log_info(worker_logger, "Hilo de escucha terminado para tarea ID: %d", tarea->Id);
+            log_info(worker_logger, "Hilo de escucha terminado para tarea ID: %d", tarea_id);
 
-            // Liberar memoria de la tarea
-            if (tarea->file_path)
-            {
-                free(tarea->file_path);
-            }
-            free(tarea);
+            // ✅ NO liberar la tarea aquí - ya la liberó el hilo_ejecutor con liberar_tarea(tarea)
+            // Evita el "double free or corruption" que ocurría al finalizar la segunda query
+            
             break;
         }
 
@@ -1246,61 +1246,58 @@ void *hilo_ejecutor(void *arg)
     }
 
 finalizar_ejecucion:
-    fclose(file);
-
+    if (file)
+    {
+        fclose(file);
+    }
+    
+    // ✅ Obtener el estado final del contexto
     pthread_mutex_lock(&contexto_global->mutex);
-    contexto_global->archivo_actual = NULL;
     bool finalizado_ok = contexto_global->end_success;
     bool finalizado_error = contexto_global->end_error;
-    bool fue_desalojado = !finalizado_ok && !finalizado_error;
+    bool fue_desalojado = !finalizado_ok && !finalizado_error && !contexto_global->ejecutando;
+    
+    // ✅ IMPORTANTE: Marcar ejecutando = false ANTES de enviar el resultado
+    // Esto hace que el hilo de escucha termine antes de que el Master envíe la siguiente tarea
     contexto_global->ejecutando = false;
-    log_info(worker_logger, "❌ Contexto: ejecutando = FALSE (ok=%d, error=%d, desalojado=%d)", 
-             finalizado_ok, finalizado_error, fue_desalojado);
     pthread_mutex_unlock(&contexto_global->mutex);
-
-    // ✅ Actualizar el PC en la tarea original
-    if (finalizado_error)
-    {
-        tarea->PC = linea_actual;
-    }
-
+    
+    log_info(worker_logger, "❌ Contexto: ejecutando = FALSE (ok=%d, error=%d, desalojado=%d)",
+             finalizado_ok, finalizado_error, fue_desalojado);
+    
+    // ✅ Esperar a que el hilo de escucha detecte el cambio y termine
+    // El select tiene timeout de 500ms, así que esperamos un poco más
+    log_info(worker_logger, "⏳ Esperando que el hilo de escucha termine...");
+    usleep(600000);  // 600ms para asegurar que el select con timeout de 500ms termine
+    log_info(worker_logger, "✅ Procediendo a enviar resultado...");
+    
     if (finalizado_ok)
     {
         log_info(worker_logger, "Tarea ID %d completada exitosamente", tarea->Id);
         log_info(worker_logger, "Enviando resultado exitoso al master...");
-        
         int resultado = enviar_resultado_tarea(contexto_global->conexion_master, tarea, true);
-        
-        if (resultado != 0)
+        if (resultado == 0)
         {
-            log_error(worker_logger, "Error al enviar resultado exitoso (código: %d)", resultado);
+            log_info(worker_logger, "✅ Resultado exitoso enviado correctamente");
         }
         else
         {
-            log_info(worker_logger, "✅ Resultado exitoso enviado correctamente");
+            log_error(worker_logger, "❌ Error al enviar resultado exitoso");
         }
     }
     else if (finalizado_error)
     {
-        log_error(worker_logger, "Tarea ID %d finalizada con error en PC: %d", tarea->Id, tarea->PC);
-        log_info(worker_logger, "Enviando resultado con error al master...");
-        
-        int resultado = enviar_resultado_tarea(contexto_global->conexion_master, tarea, false);
-        
-        if (resultado != 0)
-        {
-            log_error(worker_logger, "Error al enviar resultado con error");
-        }
-        else
-        {
-            log_info(worker_logger, "✅ Resultado con error enviado correctamente");
-        }
+        log_error(worker_logger, "Tarea ID %d terminó con error", tarea->Id);
+        enviar_resultado_tarea(contexto_global->conexion_master, tarea, false);
     }
     else if (fue_desalojado)
     {
         log_info(worker_logger, "Tarea ID %d desalojada en PC: %d", tarea->Id, linea_actual);
         enviar_respuesta_desalojo();
     }
+
+    liberar_tarea(tarea);
+    return NULL;
 
     // pthread_exit(NULL);
 }
