@@ -12,6 +12,12 @@ void inicializar_tablas_paginas(void) {
 }
 
 void crear_tabla_para_archivo(char* nombre_archivo) {
+    // ✅ Verificar si ya existe una tabla para este archivo
+    if (dictionary_has_key(tablas_paginas, nombre_archivo)) {
+        // Limpiar la tabla existente antes de crear una nueva
+        eliminar_tabla_archivo(nombre_archivo);
+    }
+    
     t_list* tabla = list_create();
     dictionary_put(tablas_paginas, strdup(nombre_archivo), tabla);
 }
@@ -56,7 +62,8 @@ entrada_pagina_t* buscar_pagina_en_memoria(char* nombre_archivo, int numero_pagi
     for (int i = 0; i < list_size(tabla); i++) {
         entrada_pagina_t* pagina = list_get(tabla, i);
         
-        if (pagina->numero_pagina == numero_pagina && pagina->presente) {
+        // ✅ Validar que la página no sea NULL
+        if (pagina && pagina->numero_pagina == numero_pagina && pagina->presente) {
             return pagina;
         }
     }
@@ -68,7 +75,10 @@ void eliminar_tabla_archivo(char* nombre_archivo) {
     if (!tablas_paginas) {
         return;
     }
-    t_list* tabla = dictionary_get(tablas_paginas, nombre_archivo);
+    
+    // ⚠️ PRIMERO remover del diccionario, LUEGO destruir
+    // Esto evita que el diccionario tenga punteros a memoria liberada
+    t_list* tabla = dictionary_remove(tablas_paginas, nombre_archivo);
 
     if (tabla) {
         for (int i = 0; i < list_size(tabla); i++) {
@@ -79,43 +89,53 @@ void eliminar_tabla_archivo(char* nombre_archivo) {
                 }
 
                 // ✅ Remover de paginas_en_memoria si está presente allí
-                list_remove_element(paginas_en_memoria, entrada);
+                if (paginas_en_memoria) {
+                    list_remove_element(paginas_en_memoria, entrada);
+                }
 
-                free(entrada->nombre_archivo);
+                if (entrada->nombre_archivo) {
+                    free(entrada->nombre_archivo);
+                }
                 free(entrada);
             }
         }
         list_destroy(tabla);
     }
-
-    // ✅ Remover la key y liberarla (dictionary_put usa strdup)
-    free(dictionary_remove(tablas_paginas, nombre_archivo));
+    
+    // Nota: dictionary_remove ya no devuelve la key en la versión actual de so-commons
+    // Si lo hiciera, habría que liberarla aquí
 }
 
+
+// Función auxiliar para destruir una entrada de página
+static void destruir_entrada_pagina(entrada_pagina_t* entrada) {
+    if (entrada) {
+        if (entrada->nombre_archivo) {
+            free(entrada->nombre_archivo);
+        }
+        free(entrada);
+    }
+}
+
+// Función auxiliar para destruir una tabla de páginas (valor del diccionario)
+static void destruir_tabla_wrapper(void* tabla_ptr) {
+    t_list* tabla = (t_list*)tabla_ptr;
+    if (tabla) {
+        for (int i = 0; i < list_size(tabla); i++) {
+            entrada_pagina_t* entrada = list_get(tabla, i);
+            destruir_entrada_pagina(entrada);
+        }
+        list_destroy(tabla);
+    }
+}
 
 void destruir_tablas_paginas(void) {
     if (!tablas_paginas) {
         return;
     }
     
-    // Función auxiliar para destruir cada tabla
-    void destruir_tabla(char* key, void* tabla_ptr) {
-        t_list* tabla = (t_list*)tabla_ptr;
-        
-        // Liberar cada entrada de página
-        for (int i = 0; i < list_size(tabla); i++) {
-            entrada_pagina_t* entrada = list_get(tabla, i);
-            if (entrada) {
-                free(entrada->nombre_archivo);
-                free(entrada);
-            }
-        }
-
-        list_destroy(tabla);
-        free(key);
-    }
-    
-    dictionary_iterator(tablas_paginas, destruir_tabla);
-    dictionary_destroy(tablas_paginas);
+    // Usar dictionary_destroy_and_destroy_elements para destruir correctamente
+    // Esto libera las keys (asumiendo que fueron duplicadas) y llama al destructor para valores
+    dictionary_destroy_and_destroy_elements(tablas_paginas, destruir_tabla_wrapper);
     tablas_paginas = NULL;
 }

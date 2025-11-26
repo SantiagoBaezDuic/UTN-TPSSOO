@@ -3,6 +3,7 @@
 #include <commons/string.h>
 #include <sys/select.h>
 #include <sys/time.h>
+#include <errno.h>
 
 // Definición de variables globales
 char *ip_master;
@@ -147,6 +148,15 @@ int main(int argc, char *argv[])
         {
         case TAREA:
         {
+            log_info(worker_logger, "=== NUEVA TAREA RECIBIDA ===");
+            log_info(worker_logger, "DEBUG MAIN: Estado antes de recibir tarea:");
+            log_info(worker_logger, "DEBUG MAIN: tablas_paginas size=%d", 
+                     tablas_paginas ? dictionary_size(tablas_paginas) : -1);
+            log_info(worker_logger, "DEBUG MAIN: paginas_en_memoria size=%d", 
+                     paginas_en_memoria ? list_size(paginas_en_memoria) : -1);
+            log_info(worker_logger, "DEBUG MAIN: contexto_global=%p, ejecutando=%d", 
+                     (void*)contexto_global, contexto_global ? contexto_global->ejecutando : -1);
+            
             // ✅ Usar recibir_tarea_sin_codigo porque ya leímos el código TAREA arriba
             t_tarea *tarea = recibir_tarea_sin_codigo(conexion_master);
 
@@ -181,7 +191,7 @@ int main(int argc, char *argv[])
             // ✅ Crear hilo de escucha para desalojos DESPUÉS de setear ejecutando=true
             pthread_t thread_escucha;
             pthread_create(&thread_escucha, NULL, hilo_escucha_master, NULL);
-            pthread_detach(thread_escucha);
+            // ✅ NO hacer detach - vamos a hacer join después
 
             // Crear hilo ejecutor para esta tarea
             pthread_t thread_ejecutor;
@@ -192,8 +202,15 @@ int main(int argc, char *argv[])
 
             log_info(worker_logger, "Hilo ejecutor terminado para tarea ID: %d", tarea->Id);
 
-            // ✅ Detener el hilo de escucha (ya no es necesario)
-            pthread_cancel(thread_escucha);
+            // ✅ Detener el hilo de escucha de forma segura
+            // Primero asegurar que ejecutando=false para que el hilo salga del loop
+            pthread_mutex_lock(&contexto_global->mutex);
+            contexto_global->ejecutando = false;
+            pthread_mutex_unlock(&contexto_global->mutex);
+            
+            // Ahora esperar a que el hilo de escucha termine naturalmente (timeout de 1s en select)
+            pthread_join(thread_escucha, NULL);
+            log_info(worker_logger, "Hilo de escucha terminado para tarea ID: %d", tarea->Id);
 
             // Liberar memoria de la tarea
             if (tarea->file_path)
@@ -436,9 +453,16 @@ int handle_write(char **tokens, int conexion_storage, t_log *worker_logger) {
                     
                     marco = victima->marco;
                     
-                    // ✅ Liberar entrada de tabla
+                    // ✅ Marcar la víctima como no presente y remover de la lista de reemplazo
                     victima->presente = 0;
                     list_remove_element(paginas_en_memoria, victima);
+                    
+                    // ✅ NO liberamos el marco en el bitmap porque lo vamos a usar inmediatamente
+                } else {
+                    // ✅ No hay víctima disponible - esto no debería pasar si hay páginas en memoria
+                    log_error(worker_logger, "WRITE: No se pudo obtener marco ni seleccionar víctima");
+                    string_array_destroy(parts);
+                    return -1;
                 }
             }
             
@@ -550,18 +574,31 @@ int handle_read(char **tokens, int conexion_storage, t_log *worker_logger) {
             if (marco == -1) {
                 entrada_pagina_t* victima = seleccionar_victima(replacement_algorithm);
                 
-                if (victima && flush_pagina_a_storage(victima, conexion_storage) != 0) {
+                if (!victima) {
+                    log_error(worker_logger, "READ: No se pudo obtener marco ni seleccionar víctima");
+                    free(buffer_lectura);
+                    string_array_destroy(parts);
+                    return -1;
+                }
+                
+                if (flush_pagina_a_storage(victima, conexion_storage) != 0) {
                     log_error(worker_logger, "READ: Error al hacer flush de página víctima");
                     free(buffer_lectura);
                     string_array_destroy(parts);
                     return -1;
                 }
                 
-                if (victima) {
-                    marco = victima->marco;
-                    victima->presente = 0;
-                    list_remove_element(paginas_en_memoria, victima);
-                }
+                marco = victima->marco;
+                victima->presente = 0;
+                list_remove_element(paginas_en_memoria, victima);
+            }
+            
+            // ✅ Validar que obtuvimos un marco válido
+            if (marco < 0 || marco >= memoria_worker->cantidad_marcos) {
+                log_error(worker_logger, "READ: Marco inválido: %d", marco);
+                free(buffer_lectura);
+                string_array_destroy(parts);
+                return -1;
             }
             
             // Solicitar al Storage
@@ -653,17 +690,37 @@ int handle_tag(char **tokens, int conexion_storage, t_log *worker_logger) {
 
     // ✅ Después de TAG, invalidar páginas del archivo origen en memoria
     // porque ahora son dos archivos independientes en Storage
+    // IMPORTANTE: Primero recolectamos las páginas a invalidar, luego las procesamos
+    // para evitar modificar listas mientras se iteran
     t_list* tabla_origen = obtener_tabla(tokens[1]);
     if (tabla_origen) {
+        // Fase 1: Recolectar páginas presentes a invalidar
+        t_list* paginas_a_invalidar = list_create();
         for (int i = 0; i < list_size(tabla_origen); i++) {
             entrada_pagina_t* pagina = list_get(tabla_origen, i);
             if (pagina && pagina->presente) {
-                // Liberar el marco
-                liberar_marco(memoria_worker, pagina->marco);
-                pagina->presente = 0;
-                list_remove_element(paginas_en_memoria, pagina);
+                list_add(paginas_a_invalidar, pagina);
             }
         }
+        
+        // Fase 2: Invalidar las páginas recolectadas
+        for (int i = 0; i < list_size(paginas_a_invalidar); i++) {
+            entrada_pagina_t* pagina = list_get(paginas_a_invalidar, i);
+            // Liberar el marco
+            liberar_marco(memoria_worker, pagina->marco);
+            pagina->presente = 0;
+            pagina->marco = -1;
+            
+            // Buscar y remover de paginas_en_memoria manualmente (sin función anidada)
+            for (int j = 0; j < list_size(paginas_en_memoria); j++) {
+                if (list_get(paginas_en_memoria, j) == pagina) {
+                    list_remove(paginas_en_memoria, j);
+                    break;
+                }
+            }
+        }
+        
+        list_destroy(paginas_a_invalidar);  // Solo destruye la lista, no los elementos
     }
 
     pthread_mutex_lock(&contexto_global->mutex);
@@ -846,7 +903,17 @@ void destruir_contexto()
 
 bool debe_continuar_ejecutando()
 {
-    pthread_mutex_lock(&contexto_global->mutex);
+    if (!contexto_global) {
+        log_error(worker_logger, "DEBUG: debe_continuar_ejecutando - contexto_global es NULL!");
+        return false;
+    }
+    
+    int lock_result = pthread_mutex_lock(&contexto_global->mutex);
+    if (lock_result != 0) {
+        log_error(worker_logger, "DEBUG: Error al tomar mutex: %d", lock_result);
+        return false;
+    }
+    
     bool continuar = contexto_global->ejecutando;
     pthread_mutex_unlock(&contexto_global->mutex);
     return continuar;
@@ -863,19 +930,23 @@ void solicitar_desalojo()
 void enviar_respuesta_desalojo()
 {
     // ✅ FLUSH de todos los archivos modificados antes de desalojar
-    void* _flush_archivo(char* key, void* tabla_ptr) {
-        t_list* tabla = (t_list*)tabla_ptr;
+    // Iterar manualmente sobre las claves del diccionario
+    t_list* keys = dictionary_keys(tablas_paginas);
+    for (int k = 0; k < list_size(keys); k++) {
+        char* key = list_get(keys, k);
+        t_list* tabla = dictionary_get(tablas_paginas, key);
         
-        for (int i = 0; i < list_size(tabla); i++) {
-            entrada_pagina_t* pagina = list_get(tabla, i);
-            
-            if (pagina->presente && pagina->modificado) {
-                flush_pagina_a_storage(pagina, contexto_global->conexion_storage);
+        if (tabla) {
+            for (int i = 0; i < list_size(tabla); i++) {
+                entrada_pagina_t* pagina = list_get(tabla, i);
+                
+                if (pagina && pagina->presente && pagina->modificado) {
+                    flush_pagina_a_storage(pagina, contexto_global->conexion_storage);
+                }
             }
         }
     }
-    
-    dictionary_iterator(tablas_paginas, _flush_archivo);
+    list_destroy(keys);
 
     t_tarea *respuesta = malloc(sizeof(t_tarea));
 
@@ -908,7 +979,7 @@ void *hilo_escucha_master(void *arg)
 {
     log_info(worker_logger, "🎧 Hilo de escucha del master iniciado");
     
-    while (contexto_global->ejecutando)  // ✅ Solo mientras se ejecuta una tarea
+    while (debe_continuar_ejecutando())  // ✅ Usar la función con mutex
     {
         // ✅ Usar select() con timeout para evitar bloqueo indefinido
         fd_set readfds;
@@ -917,8 +988,8 @@ void *hilo_escucha_master(void *arg)
         FD_ZERO(&readfds);
         FD_SET(contexto_global->conexion_master, &readfds);
         
-        timeout.tv_sec = 1;  // 1 segundo de timeout
-        timeout.tv_usec = 0;
+        timeout.tv_sec = 0;  // ✅ Reducir timeout a 500ms para respuesta más rápida
+        timeout.tv_usec = 500000;
         
         int activity = select(contexto_global->conexion_master + 1, &readfds, NULL, NULL, &timeout);
         
@@ -942,13 +1013,12 @@ void *hilo_escucha_master(void *arg)
         case DESALOJO:
             log_info(worker_logger, "Recibida solicitud de desalojo del Master");
             solicitar_desalojo();
-            pthread_exit(NULL);  // ✅ Terminar el hilo después de desalojar
-            break;
+            log_info(worker_logger, "🔚 Hilo de escucha terminando por desalojo");
+            return NULL;  // ✅ Terminar el hilo después de desalojar
 
         case -1:
             log_error(worker_logger, "Conexión con Master cerrada en hilo de escucha");
-            pthread_exit(NULL);
-            break;
+            return NULL;
 
         default:
             log_warning(worker_logger, "Código de operación inesperado en escucha: %d", cod_op);
@@ -965,14 +1035,26 @@ void *hilo_ejecutor(void *arg)
     t_tarea *tarea = (t_tarea *)arg;
     
     // ✅ El contexto ya fue inicializado en el thread principal
+    log_info(worker_logger, "=== INICIO HILO EJECUTOR ===");
+    log_info(worker_logger, "DEBUG: tarea=%p, tarea->Id=%d, tarea->file_path=%s", 
+             (void*)tarea, tarea->Id, tarea->file_path ? tarea->file_path : "NULL");
+    log_info(worker_logger, "DEBUG: contexto_global=%p", (void*)contexto_global);
+    log_info(worker_logger, "DEBUG: memoria_worker=%p, cantidad_marcos=%d", 
+             (void*)memoria_worker, memoria_worker ? memoria_worker->cantidad_marcos : -1);
+    log_info(worker_logger, "DEBUG: tablas_paginas=%p, size=%d", 
+             (void*)tablas_paginas, tablas_paginas ? dictionary_size(tablas_paginas) : -1);
+    log_info(worker_logger, "DEBUG: paginas_en_memoria=%p, size=%d", 
+             (void*)paginas_en_memoria, paginas_en_memoria ? list_size(paginas_en_memoria) : -1);
 
     char ruta[512];
     snprintf(ruta, sizeof(ruta), "%s/%s", scripts_path, tarea->file_path);
+    log_info(worker_logger, "DEBUG: Intentando abrir archivo: %s", ruta);
 
     FILE *file = fopen(ruta, "r");
     if (file == NULL)
     {
-        log_error(worker_logger, "No se pudo abrir el archivo: %s", tarea->file_path);
+        log_error(worker_logger, "No se pudo abrir el archivo: %s (errno=%d: %s)", 
+                  tarea->file_path, errno, strerror(errno));
         pthread_mutex_lock(&contexto_global->mutex);
         contexto_global->ejecutando = false;
         contexto_global->end_error = true;
@@ -982,6 +1064,8 @@ void *hilo_ejecutor(void *arg)
         enviar_resultado_tarea(contexto_global->conexion_master, tarea, false);
         pthread_exit(NULL);
     }
+    
+    log_info(worker_logger, "DEBUG: Archivo abierto exitosamente, file=%p", (void*)file);
 
     pthread_mutex_lock(&contexto_global->mutex);
     contexto_global->archivo_actual = file;
@@ -990,20 +1074,75 @@ void *hilo_ejecutor(void *arg)
     char linea[512];
     int linea_actual = 0;
 
+    log_info(worker_logger, "DEBUG: Antes del loop de reanudación, program_counter=%d", 
+             contexto_global->program_counter);
+    
     // Si es una reanudación, avanzar hasta el PC
     while (linea_actual < contexto_global->program_counter && fgets(linea, sizeof(linea), file) != NULL)
     {
         linea_actual++;
     }
+    
+    log_info(worker_logger, "DEBUG: Después del loop de reanudación, linea_actual=%d", linea_actual);
+    log_info(worker_logger, "DEBUG: Antes del ciclo principal - ejecutando=%d", 
+             contexto_global->ejecutando);
+    
+    // ✅ DEBUG: Verificar el estado del FILE pointer
+    log_info(worker_logger, "DEBUG: file=%p, feof=%d, ferror=%d", 
+             (void*)file, feof(file), ferror(file));
+    
+    // ✅ DEBUG: Forzar un flush del log antes del while
+    fflush(NULL);
 
     // Ciclo principal de ejecución
-    while (debe_continuar_ejecutando() && fgets(linea, sizeof(linea), file) != NULL)
+    log_info(worker_logger, "DEBUG: Entrando al while...");
+    fflush(NULL);
+    
+    bool continuar = debe_continuar_ejecutando();
+    log_info(worker_logger, "DEBUG: debe_continuar_ejecutando() retornó %d", continuar);
+    fflush(NULL);
+    
+    // ✅ DEBUG: Verificar integridad del FILE antes del while
+    log_info(worker_logger, "DEBUG: Antes de fgets - linea buffer en %p, sizeof=%zu", 
+             (void*)linea, sizeof(linea));
+    fflush(NULL);
+    
+    if (file == NULL) {
+        log_error(worker_logger, "DEBUG: file es NULL antes del while!");
+        goto finalizar_ejecucion;
+    }
+    
+    // Verificar que file no está corrupto
+    int fd = fileno(file);
+    log_info(worker_logger, "DEBUG: fileno(file)=%d", fd);
+    fflush(NULL);
+    
+    if (fd < 0) {
+        log_error(worker_logger, "DEBUG: fileno retornó %d, file corrupto!", fd);
+        goto finalizar_ejecucion;
+    }
+    
+    while (continuar) 
     {
+        log_info(worker_logger, "DEBUG: Llamando fgets...");
+        fflush(NULL);
+        
+        char* fgets_result = fgets(linea, sizeof(linea), file);
+        
+        log_info(worker_logger, "DEBUG: fgets retornó %p", (void*)fgets_result);
+        fflush(NULL);
+        
+        if (fgets_result == NULL) {
+            break;
+        }
+        
+        log_info(worker_logger, "DEBUG: Dentro del while, leyó línea");
         linea[strcspn(linea, "\r\n")] = '\0';
 
         if (strlen(linea) == 0)
         {
             linea_actual++;
+            continuar = debe_continuar_ejecutando();
             continue;
         }
 
@@ -1097,7 +1236,8 @@ void *hilo_ejecutor(void *arg)
 
         linea_actual++;
 
-        if (!debe_continuar_ejecutando())
+        continuar = debe_continuar_ejecutando();
+        if (!continuar)
         {
             break;
         }
