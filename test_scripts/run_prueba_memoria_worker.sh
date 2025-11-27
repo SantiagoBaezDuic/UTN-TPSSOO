@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+set -u
+set -o pipefail
+
+ROOT="/home/utnso/tp/tp-2025-2c-Los-Kernelitos"
+CONFIG_DIR="/home/utnso/configs"
+QC_DIR="$ROOT/query_control"
+
+# -------- configs de la prueba 2 --------
+MASTER_CFG="$CONFIG_DIR/master2.config"
+STORAGE_CFG="$CONFIG_DIR/storage2.config"
+
+WORKER_CFG_1="$CONFIG_DIR/worker21.config"   # algoritmo de reemplazo original
+WORKER_CFG_2="$CONFIG_DIR/worker22.config"   # algoritmo LRU
+
+MASTER_PID=""
+STORAGE_PID=""
+WORKER_PID=""
+
+# ----------------- helpers infra -----------------
+
+start_infra() {
+    local worker_cfg="$1"
+
+    echo "[INFRA] Iniciando master, storage y 1 worker..."
+    echo "  - storage -> $(basename "$STORAGE_CFG")"
+    cd "$ROOT/storage"
+    ./bin/storage "$STORAGE_CFG" &
+    STORAGE_PID=$!
+
+    echo "  - master  -> $(basename "$MASTER_CFG")"
+    cd "$ROOT/master"
+    ./bin/master "$MASTER_CFG" &
+    MASTER_PID=$!
+
+    echo "  - worker  -> $(basename "$worker_cfg")"
+    cd "$ROOT/worker"
+    ./bin/worker "$worker_cfg" &
+    WORKER_PID=$!
+
+    echo "[INFRA] Infraestructura levantada."
+}
+
+stop_infra() {
+    echo "[INFRA] Bajando master, storage y worker..."
+
+    for pid in "$WORKER_PID" "$MASTER_PID" "$STORAGE_PID"; do
+        if [[ -n "${pid}" ]]; then
+            kill "${pid}" 2>/dev/null || true
+        fi
+    done
+
+    echo "[INFRA] Módulos detenidos (o ya habían terminado)."
+}
+
+# ----------------- fases de la prueba -----------------
+
+fase_memoria_worker_1() {
+    echo "========== FASE 1: MEMORIA_WORKER (worker21, algoritmo original) =========="
+
+    start_infra "$WORKER_CFG_1"
+
+    echo "[QUERY] Ejecutando MEMORIA_WORKER con prioridad 0..."
+    cd "$QC_DIR"
+    ./bin/query_control query_control.config "MEMORIA_WORKER" 0
+
+    echo "[QUERY] MEMORIA_WORKER finalizó."
+    stop_infra
+}
+
+fase_memoria_worker_2() {
+    echo "========== FASE 2: MEMORIA_WORKER_2 (worker22, algoritmo LRU) =========="
+
+    start_infra "$WORKER_CFG_2"
+
+    echo "[QUERY] Ejecutando MEMORIA_WORKER_2 con prioridad 0..."
+    cd "$QC_DIR"
+    ./bin/query_control query_control.config "MEMORIA_WORKER_2" 0
+
+    echo "[QUERY] MEMORIA_WORKER_2 finalizó."
+    stop_infra
+}
+
+# ----------------- main -----------------
+
+echo "===== PRUEBA 2 - MEMORIA WORKER ====="
+fase_memoria_worker_1
+fase_memoria_worker_2
+echo "===== FIN PRUEBA 2 - MEMORIA WORKER ====="
+echo "Verificá que en cada fase los reemplazos sigan el algoritmo configurado en worker21/worker22."

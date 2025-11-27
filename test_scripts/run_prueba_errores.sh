@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+set -u
+set -o pipefail
+
+ROOT="/home/utnso/tp/tp-2025-2c-Los-Kernelitos"
+CONFIG_DIR="/home/utnso/configs"
+QC_DIR="$ROOT/query_control"
+
+MASTER_CFG="$CONFIG_DIR/master3.config"
+STORAGE_CFG="$CONFIG_DIR/storage3.config"
+WORKER_CFG="$CONFIG_DIR/worker3.config"
+
+MASTER_PID=""
+STORAGE_PID=""
+WORKER_PID=""
+
+# ---------- helpers infraestructura ----------
+
+start_infra() {
+    echo "[INFRA] Iniciando master, storage y 1 worker..."
+
+    echo "  - storage -> $(basename "$STORAGE_CFG")"
+    cd "$ROOT/storage"
+    ./bin/storage "$STORAGE_CFG" &
+    STORAGE_PID=$!
+
+    echo "  - master  -> $(basename "$MASTER_CFG")"
+    cd "$ROOT/master"
+    ./bin/master "$MASTER_CFG" &
+    MASTER_PID=$!
+
+    echo "  - worker  -> $(basename "$WORKER_CFG")"
+    cd "$ROOT/worker"
+    ./bin/worker "$WORKER_CFG" &
+    WORKER_PID=$!
+
+    echo "[INFRA] Infraestructura levantada."
+}
+
+stop_infra() {
+    echo "[INFRA] Bajando master, storage y worker..."
+
+    for pid in "$WORKER_PID" "$MASTER_PID" "$STORAGE_PID"; do
+        if [[ -n "${pid}" ]]; then
+            kill "${pid}" 2>/dev/null || true
+        fi
+    done
+
+    echo "[INFRA] Módulos detenidos (o ya habían terminado)."
+}
+
+run_queries_errores() {
+    echo "[QUERIES] Ejecutando queries de errores con prioridad 1..."
+
+    cd "$QC_DIR"
+
+    echo "  1) ESCRITURA_ARCHIVO_COMMITED"
+    ./bin/query_control query_control.config "ESCRITURA_ARCHIVO_COMMITED" 1
+
+    echo "  2) FILE_EXISTENTE"
+    ./bin/query_control query_control.config "FILE_EXISTENTE" 1
+
+    echo "  3) LECTURA_FUERA_DEL_LIMITE"
+    ./bin/query_control query_control.config "LECTURA_FUERA_DEL_LIMITE" 1
+
+    echo "  4) TAG_EXISTENTE"
+    ./bin/query_control query_control.config "TAG_EXISTENTE" 1
+
+    echo "[QUERIES] Todas las queries de error terminaron (revisar que cada una falle como corresponde)."
+}
+
+# ---------------- main ----------------
+
+echo "===== PRUEBA 3 - ERRORES ====="
+start_infra
+run_queries_errores
+stop_infra
+echo "===== FIN PRUEBA 3 - ERRORES ====="
