@@ -24,7 +24,7 @@ int main(int argc, char* argv[]) {
     // Inicializar logger
     logger = iniciar_logger(); 
     char* log_level = strdup(config_get_string_value(config, "LOG_LEVEL"));
-    logger = log_create("query_control.log", "log", 0, parse_level(log_level)); 
+    logger = log_create("query_control.log", "QUERY_LOG", 0, parse_level(log_level)); 
     free(log_level);
 
     // Leer configuración

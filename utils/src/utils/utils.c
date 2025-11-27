@@ -897,7 +897,7 @@ void *desalojo_worker(void *arg)
             return NULL;
         }
         
-        log_info(data->logger, "Verificando desalojo: Tarea ID %d (prioridad %d) - sin tareas de mayor prioridad",
+        log_debug(data->logger, "Verificando desalojo: Tarea ID %d (prioridad %d) - sin tareas de mayor prioridad",
                  data->tarea_id, data->tarea_prioridad);
     }
     

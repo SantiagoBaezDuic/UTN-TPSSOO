@@ -3,7 +3,7 @@ set -u
 set -o pipefail
 
 ROOT="/home/utnso/tp/tp-2025-2c-Los-Kernelitos"
-CONFIG_DIR="/home/utnso/configs"
+CONFIG_DIR="$ROOT/configs"
 QC_DIR="$ROOT/query_control"
 
 # -------- configs de la prueba 1 --------
@@ -27,17 +27,20 @@ start_infra() {
     local master_cfg="$1"
     local storage_cfg="$2"
 
-    echo "[INFRA] Iniciando master, storage y 2 workers..."
-    echo "  - storage -> $(basename "$storage_cfg")"
+    echo "[INFRA] Iniciando master y storage..."
     cd "$ROOT/storage"
     ./bin/storage "$storage_cfg" &
     STORAGE_PID=$!
 
-    echo "  - master  -> $(basename "$master_cfg")"
     cd "$ROOT/master"
     ./bin/master "$master_cfg" &
     MASTER_PID=$!
 
+    # 👇 Esto imita el tiempo que vos esperás a mano
+    echo "[INFRA] Esperando que master/storage terminen de levantar..."
+    sleep 3
+
+    echo "[INFRA] Iniciando 2 workers..."
     cd "$ROOT/worker"
 
     echo "  - worker1 -> $(basename "$WORKER1_CFG")"

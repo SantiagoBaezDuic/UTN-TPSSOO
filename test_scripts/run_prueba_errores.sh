@@ -3,7 +3,7 @@ set -u
 set -o pipefail
 
 ROOT="/home/utnso/tp/tp-2025-2c-Los-Kernelitos"
-CONFIG_DIR="/home/utnso/configs"
+CONFIG_DIR="$ROOT/configs"
 QC_DIR="$ROOT/query_control"
 
 MASTER_CFG="$CONFIG_DIR/master3.config"
@@ -17,24 +17,32 @@ WORKER_PID=""
 # ---------- helpers infraestructura ----------
 
 start_infra() {
-    echo "[INFRA] Iniciando master, storage y 1 worker..."
+    echo "[INFRA] Iniciando master y storage..."
 
-    echo "  - storage -> $(basename "$STORAGE_CFG")"
-    cd "$ROOT/storage"
-    ./bin/storage "$STORAGE_CFG" &
-    STORAGE_PID=$!
-
+    # MASTER
     echo "  - master  -> $(basename "$MASTER_CFG")"
     cd "$ROOT/master"
     ./bin/master "$MASTER_CFG" &
     MASTER_PID=$!
 
-    echo "  - worker  -> $(basename "$WORKER_CFG")"
+    # STORAGE
+    echo "  - storage -> $(basename "$STORAGE_CFG")"
+    cd "$ROOT/storage"
+    ./bin/storage "$STORAGE_CFG" &
+    STORAGE_PID=$!
+
+    echo "[INFRA] Esperando que master/storage levanten..."
+    sleep 3
+
+    # WORKER
+    echo "[INFRA] Iniciando worker..."
+    echo "  - worker -> $(basename "$WORKER_CFG")"
     cd "$ROOT/worker"
     ./bin/worker "$WORKER_CFG" &
     WORKER_PID=$!
 
-    echo "[INFRA] Infraestructura levantada."
+    echo "[INFRA] Worker levantado (PID=$WORKER_PID)"
+    echo "[INFRA] Infraestructura lista."
 }
 
 stop_infra() {
@@ -53,6 +61,7 @@ run_queries_errores() {
     echo "[QUERIES] Ejecutando queries de errores con prioridad 1..."
 
     cd "$QC_DIR"
+    sleep 1   # pequeño delay para evitar race
 
     echo "  1) ESCRITURA_ARCHIVO_COMMITED"
     ./bin/query_control query_control.config "ESCRITURA_ARCHIVO_COMMITED" 1
@@ -66,7 +75,8 @@ run_queries_errores() {
     echo "  4) TAG_EXISTENTE"
     ./bin/query_control query_control.config "TAG_EXISTENTE" 1
 
-    echo "[QUERIES] Todas las queries de error terminaron (revisar que cada una falle como corresponde)."
+    echo "[QUERIES] Todas las queries de error terminaron."
+    echo "[INFO] Recordá verificar que cada una falle como corresponde."
 }
 
 # ---------------- main ----------------

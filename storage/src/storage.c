@@ -959,7 +959,7 @@ void *atender_read(void *arg)
     int nro_bloque;
     recv(fd_cliente, &nro_bloque, sizeof(int), MSG_WAITALL);
 
-    log_info(logger, "READ solicitado: %s - bloque lógico %d", file_tag, nro_bloque);
+    log_debug(logger, "READ solicitado: %s - bloque lógico %d", file_tag, nro_bloque);
 
     // Parsear file_tag en nombre:tag
     char **parts = string_split(file_tag, ":");
@@ -975,7 +975,7 @@ void *atender_read(void *arg)
     char* nombre = parts[0];
     char* tag = parts[1];
 
-    log_info(logger, "READ: %s:%s - bloque %d", nombre, tag, nro_bloque);
+    log_debug(logger, "READ: %s:%s - bloque %d", nombre, tag, nro_bloque);
 
     char path_metadata[512];
     snprintf(path_metadata, sizeof(path_metadata),

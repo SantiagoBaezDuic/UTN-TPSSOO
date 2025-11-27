@@ -3,7 +3,7 @@ set -u
 set -o pipefail
 
 ROOT="/home/utnso/tp/tp-2025-2c-Los-Kernelitos"
-CONFIG_DIR="/home/utnso/configs"
+CONFIG_DIR="$ROOT/configs"
 QC_DIR="$ROOT/query_control"
 
 MASTER_CFG="$CONFIG_DIR/master4.config"
@@ -17,24 +17,31 @@ WORKER_PID=""
 # ---------- helpers infraestructura ----------
 
 start_infra() {
-    echo "[INFRA] Iniciando master, storage y 1 worker..."
+    echo "[INFRA] Iniciando master y storage..."
 
-    echo "  - storage -> $(basename "$STORAGE_CFG")"
-    cd "$ROOT/storage"
-    ./bin/storage "$STORAGE_CFG" &
-    STORAGE_PID=$!
-
+    # MASTER
     echo "  - master  -> $(basename "$MASTER_CFG")"
     cd "$ROOT/master"
     ./bin/master "$MASTER_CFG" &
     MASTER_PID=$!
 
+    # STORAGE
+    echo "  - storage -> $(basename "$STORAGE_CFG")"
+    cd "$ROOT/storage"
+    ./bin/storage "$STORAGE_CFG" &
+    STORAGE_PID=$!
+
+    echo "[INFRA] Esperando que master/storage levanten..."
+    sleep 3
+
+    # WORKER
+    echo "[INFRA] Iniciando worker..."
     echo "  - worker  -> $(basename "$WORKER_CFG")"
     cd "$ROOT/worker"
     ./bin/worker "$WORKER_CFG" &
     WORKER_PID=$!
 
-    echo "[INFRA] Infraestructura levantada."
+    echo "[INFRA] Infraestructura levantada (master+storage+worker)."
 }
 
 stop_infra() {
@@ -53,6 +60,8 @@ run_queries_storage_iniciales() {
     echo "[QUERIES] Ejecutando 4 Query Control de STORAGE en orden..."
 
     cd "$QC_DIR"
+    # pequeño delay por las dudas
+    sleep 1
 
     echo "  1) STORAGE_1 (PRIO=0)"
     ./bin/query_control query_control.config "STORAGE_1" 0

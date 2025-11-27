@@ -3,13 +3,13 @@ set -u
 set -o pipefail
 
 ROOT="/home/utnso/tp/tp-2025-2c-Los-Kernelitos"
-CONFIG_DIR="/home/utnso/configs"
+CONFIG_DIR="$ROOT/configs"
 QC_DIR="$ROOT/query_control"
 
 # 🔧 Número de prueba (5 -> master5.config, storage5.config, worker51.config..worker56.config)
 TEST_NUM=5
 
-# PIDs para poder matar solo worker1 y worker2 (worker51 y worker52)
+# PIDs que necesitamos controlar
 WORKER1_PID=""
 WORKER2_PID=""
 QUERY_PIDS=()
@@ -22,19 +22,28 @@ random_sleep_30_60() {
     sleep "$secs"
 }
 
-start_storage_master_workers12() {
-    echo "[STEP 1] Iniciando storage, master, worker1 y worker2 (prueba $TEST_NUM)..."
-
+start_master_storage() {
     echo "  - storage -> storage${TEST_NUM}.config"
     cd "$ROOT/storage"
     ./bin/storage "$CONFIG_DIR/storage${TEST_NUM}.config" &
+    STORAGE_PID=$!
 
     echo "  - master -> master${TEST_NUM}.config"
     cd "$ROOT/master"
     ./bin/master "$CONFIG_DIR/master${TEST_NUM}.config" &
+    MASTER_PID=$!
 
+    echo "[INFRA] Esperando a que master/storage levanten..."
+    sleep 3   # NECESARIO PARA EVITAR CAIDAS DE WORKER
+}
+
+start_storage_master_workers12() {
+    echo "[STEP 1] Iniciando master, storage, worker1 y worker2 (prueba $TEST_NUM)..."
+
+    start_master_storage
+
+    # WORKERS 1 y 2
     cd "$ROOT/worker"
-
     echo "  - worker1 -> worker${TEST_NUM}1.config"
     ./bin/worker "$CONFIG_DIR/worker${TEST_NUM}1.config" &
     WORKER1_PID=$!
@@ -70,7 +79,7 @@ stop_workers_12() {
         kill "$WORKER2_PID" 2>/dev/null || echo "  - worker2 ya había terminado."
     fi
 
-    echo "[OK] worker1 y worker2 finalizados (o ya no estaban vivos)."
+    echo "[OK] worker1 y worker2 finalizados."
 }
 
 start_workers_56() {
@@ -88,7 +97,7 @@ start_workers_56() {
 }
 
 launch_aging_queries() {
-    echo "[STEP 2] Lanzando queries de AGING en segundo plano..."
+    echo "[STEP 2] Lanzando 100 queries de AGING..."
 
     local CANT_POR_TIPO=25
     local PRIORIDAD=20
@@ -97,23 +106,26 @@ launch_aging_queries() {
     cd "$QC_DIR"
 
     for tipo in "${tipos[@]}"; do
-        echo "  - ${CANT_POR_TIPO} instancias de ${tipo} (prio=${PRIORIDAD})"
+        echo "  - ${CANT_POR_TIPO} instancias de ${tipo} (prio=$PRIORIDAD)"
+
         for ((i=1; i<=CANT_POR_TIPO; i++)); do
             ./bin/query_control query_control.config "$tipo" "$PRIORIDAD" &
             QUERY_PIDS+=($!)
-            sleep 0.05
+            sleep 0.05    # para no saturar todo junto
         done
     done
 
-    echo "[OK] Las 100 queries se están ejecutando en background."
+    echo "[OK] 100 queries lanzadas."
 }
 
 wait_for_queries() {
-    echo "[STEP 6] Esperando finalización de las queries..."
+    echo "[STEP 6] Esperando que terminen todas las queries..."
+
     for pid in "${QUERY_PIDS[@]}"; do
         wait "$pid"
     done
-    echo "[OK] Todas las queries de AGING finalizaron."
+
+    echo "[OK] Todas las queries AGING terminaron correctamente."
 }
 
 # ----------------- main -----------------
@@ -135,4 +147,4 @@ start_workers_56
 wait_for_queries
 
 echo "===== FIN DE LA PRUEBA ====="
-echo "Revisá que no haya waits activos ni memory leaks."
+echo "Recordá verificar waits activos y memory leaks."
