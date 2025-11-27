@@ -119,10 +119,9 @@ int main(int argc, char* argv[]) {
     
     // 4. Procesar según el código de operación
     if (cod_op == PAQUETE) {
-        log_info(logger, "Tarea %d finalizada con exito. Query: %s", resultado->Id, resultado->file_path);
+        log_info(logger, "## Query Finalizada - EXITO");
     } else if (cod_op == MENSAJE) {
-        log_error(logger, "Tarea %d finalizada con error en PC: %d. Query: %s", 
-                  resultado->Id, resultado->PC, resultado->file_path);
+        log_error(logger, "## Query Finalizada - ERROR");
     } else {
         log_warning(logger, "Codigo de operacion inesperado: %d", cod_op);
     }

@@ -613,6 +613,17 @@ int handle_read(char **tokens, int conexion_storage, t_log *worker_logger) {
             send(conexion_storage, file_tag, len_file, 0);
             send(conexion_storage, &numero_pagina, sizeof(int), 0);
             
+            // Recibir código de resultado primero
+            int resultado;
+            recv(conexion_storage, &resultado, sizeof(int), MSG_WAITALL);
+            
+            if (resultado != 0) {
+                log_error(worker_logger, "READ: Error del Storage - lectura fuera del límite");
+                free(buffer_lectura);
+                string_array_destroy(parts);
+                return -1;
+            }
+            
             void* direccion_marco = memoria_worker->espacio_usuario + (marco * tamanio_pagina);
             recv(conexion_storage, direccion_marco, tamanio_pagina, MSG_WAITALL);
             

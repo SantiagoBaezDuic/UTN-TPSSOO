@@ -453,11 +453,19 @@ void *atender_create(void *arg)
 
     log_info(logger, "CREATE solicitado para el archivo: %s, tag: %s", nombre, tag);
 
-    crear_file(nombre, tag);
+    int resultado = crear_file(nombre, tag);
 
-    send(fd_cliente, &codigo_success, sizeof(int), 0);
-
-    log_info(logger, "CREATE completado: %s:%s", nombre, tag);
+    if (resultado == 1) {
+        // Archivo ya existe
+        send(fd_cliente, &codigo_error, sizeof(int), 0);
+        log_error(logger, "CREATE fallido: %s:%s ya existe", nombre, tag);
+    } else if (resultado == 0) {
+        send(fd_cliente, &codigo_success, sizeof(int), 0);
+        log_info(logger, "CREATE completado: %s:%s", nombre, tag);
+    } else {
+        send(fd_cliente, &codigo_error, sizeof(int), 0);
+        log_error(logger, "CREATE fallido: error interno");
+    }
 
     string_array_destroy(parts);
     free(buffer);
@@ -466,11 +474,11 @@ void *atender_create(void *arg)
 }
 
 
-void crear_file(const char *nombre_archivo, const char* tag_inicial)
+int crear_file(const char *nombre_archivo, const char* tag_inicial)
 {
     if (!punto_montaje || !nombre_archivo || !tag_inicial) {
         log_error(storage_logger, "crear_file() recibió punteros nulos");
-        return;
+        return -1;
     }
 
     log_info(storage_logger, "DEBUG: punto_montaje = %s", punto_montaje);
@@ -481,6 +489,14 @@ void crear_file(const char *nombre_archivo, const char* tag_inicial)
 
     char path_base[512];
     snprintf(path_base, sizeof(path_base), "%s/%s", dir_file, tag_inicial);
+    
+    // Verificar si el tag ya existe
+    struct stat st;
+    if (stat(path_base, &st) == 0) {
+        log_error(storage_logger, "Archivo %s/%s ya existe", nombre_archivo, tag_inicial);
+        return 1; // Ya existe
+    }
+    
     mkdir(path_base, 0755);
 
     char logical_path[512];
@@ -494,7 +510,7 @@ void crear_file(const char *nombre_archivo, const char* tag_inicial)
     int fd = open(path_metadata, O_CREAT | O_WRONLY | O_TRUNC, S_IRUSR | S_IWUSR);
     if (fd == -1) {
         log_error(storage_logger, "Error creando metadata de %s/%s", nombre_archivo, tag_inicial);
-        return;
+        return -1;
     }
 
     char buffer[256];
@@ -504,13 +520,14 @@ void crear_file(const char *nombre_archivo, const char* tag_inicial)
     if (write(fd, buffer, len) != len) {
         log_error(storage_logger, "Error escribiendo metadata de %s/%s", nombre_archivo, tag_inicial);
         close(fd);
-        return;
+        return -1;
     }
 
     fsync(fd);
     close(fd);
 
     log_info(storage_logger, "Archivo %s/%s creado correctamente", nombre_archivo, tag_inicial);
+    return 0; // Éxito
 }
 
 void *atender_truncate(void *arg)
@@ -984,7 +1001,8 @@ void *atender_read(void *arg)
 
     if (nro_bloque >= cant_bloques) {
         log_error(logger, "Bloque lógico %d fuera de rango (%d)", nro_bloque, cant_bloques);
-        send(fd_cliente, &codigo_error, sizeof(int), 0);
+        int resultado = -1;
+        send(fd_cliente, &resultado, sizeof(int), 0);
         config_destroy(metadata);
         goto finalizar;
     }
@@ -1025,6 +1043,10 @@ void *atender_read(void *arg)
 
     log_info(logger, "##<QUERY_ID> - Bloque Lógico Leído %s:%s - Número de Bloque: %d", nombre, tag, nro_bloque);
 
+    // Enviar código de resultado (0 = OK) antes de los datos
+    int resultado = 0;
+    send(fd_cliente, &resultado, sizeof(int), 0);
+    
     // Worker espera solo el contenido del bloque (TAMANIO_BLOQUE bytes)
     send(fd_cliente, buffer, TAMANIO_BLOQUE, 0);
 
@@ -1124,6 +1146,14 @@ void *atender_tag(void *arg)
     char path_org[512], path_dst[512];
     snprintf(path_org, sizeof(path_org), "%s/files/%s/%s", punto_montaje, nombre_archivo, tag_origen);
     snprintf(path_dst, sizeof(path_dst), "%s/files/%s/%s", punto_montaje, nombre_archivo, tag_destino);
+
+    // Verificar si el tag destino ya existe
+    struct stat st;
+    if (stat(path_dst, &st) == 0) {
+        log_error(logger, "TAG fallido: %s:%s ya existe", nombre_archivo, tag_destino);
+        send(fd_cliente, &codigo_error, sizeof(int), 0);
+        goto finalizar;
+    }
 
     mkdir(path_dst, 0755);
 
