@@ -12,6 +12,7 @@
 #include <dirent.h>
 #include <stdbool.h>
 #include <commons/string.h>
+#include <errno.h>
 //#include <openssl/md5.h>
 #include <commons/crypto.h>
 
@@ -50,6 +51,7 @@ int codigo_error = 500;
 
 void crear_superblock();
 t_bitarray* crear_bitmap();
+void cargar_bitmap_existente();
 void crear_blocks_hash_index();
 void crear_physical_blocks();
 void crear_dir_files();
@@ -121,6 +123,7 @@ void iniciar_directorios_archivos()
     }else{
         log_info(storage_logger, "Levantando FileSystem existente");
         leer_superblock();
+        cargar_bitmap_existente();
     }
 };
 
@@ -150,16 +153,66 @@ int leer_superblock() {
     char path_archivo[256];
     snprintf(path_archivo, sizeof(path_archivo), "%s/superblock.config", punto_montaje);
 
+    log_info(storage_logger, "Intentando leer superblock desde: %s", path_archivo);
+    
     t_config* config = config_create(path_archivo);
     if (!config) {
         log_error(storage_logger, "Error al leer superblock.config");
-        return;
+        return -1;
     }
 
     FS_SIZE = config_get_int_value(config, "FS_SIZE");
     TAMANIO_BLOQUE = config_get_int_value(config, "BLOCK_SIZE");
     log_info(storage_logger, "Superblock leído: FS_SIZE=%d, BLOCK_SIZE=%d", FS_SIZE, TAMANIO_BLOQUE);
     config_destroy(config);
+    return 0;
+}
+
+// Cargar bitmap existente cuando FRESH_START=FALSE
+void cargar_bitmap_existente() {
+    char path_archivo[256];
+    snprintf(path_archivo, sizeof(path_archivo), "%s/bitmap.bin", punto_montaje);
+
+    log_info(storage_logger, "Cargando bitmap existente. FS_SIZE=%d, TAMANIO_BLOQUE=%d", FS_SIZE, TAMANIO_BLOQUE);
+    
+    if (FS_SIZE <= 0 || TAMANIO_BLOQUE <= 0) {
+        log_error(storage_logger, "ERROR: FS_SIZE o TAMANIO_BLOQUE no inicializados!");
+        return;
+    }
+    
+    int cantidad_bloques = FS_SIZE / TAMANIO_BLOQUE;
+    bitmap_bytes = (cantidad_bloques + 7) / 8;
+    
+    log_info(storage_logger, "Bitmap: cantidad_bloques=%d, bitmap_bytes=%zu", cantidad_bloques, bitmap_bytes);
+
+    int bitmap_file = open(path_archivo, O_RDWR);
+    if (bitmap_file == -1) {
+        log_error(storage_logger, "Error al abrir bitmap.bin existente (errno=%d: %s)", errno, strerror(errno));
+        return;
+    }
+
+    void* bitmap_mem = mmap(NULL, bitmap_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, bitmap_file, 0);
+    if (bitmap_mem == MAP_FAILED) {
+        log_error(storage_logger, "Error en mmap de bitmap existente (errno=%d: %s)", errno, strerror(errno));
+        close(bitmap_file);
+        return;
+    }
+
+    // Crear el bitarray sobre el mmap (NO hacemos memset, mantenemos los datos existentes)
+    bitmap = bitarray_create_with_mode((char*)bitmap_mem, bitmap_bytes, LSB_FIRST);
+    bitmap_fd = bitmap_file;
+    bitmap_mmap_ptr = bitmap_mem;
+
+    // Contar bloques ocupados para verificar
+    int bloques_ocupados = 0;
+    for (size_t i = 0; i < (size_t)cantidad_bloques; i++) {
+        if (bitarray_test_bit(bitmap, i)) {
+            bloques_ocupados++;
+        }
+    }
+
+    log_info(storage_logger, "Bitmap cargado: %d bloques totales, %d ocupados, %d libres", 
+             cantidad_bloques, bloques_ocupados, cantidad_bloques - bloques_ocupados);
 }
 
 //t_bitarray* crear_bitmap(const char* punto_montaje, int fs_size, int block_size){
@@ -551,6 +604,24 @@ void *atender_truncate(void *arg)
 
     // Crear nuevos bloques lógicos si crece
     if (bloques_nuevos > bloques_actuales) {
+        // ✅ VERIFICAR que el directorio logical_blocks existe
+        char path_logical_dir[512];
+        snprintf(path_logical_dir, sizeof(path_logical_dir), 
+                 "%s/files/%s/%s/logical_blocks", punto_montaje, nombre_archivo, tag);
+        
+        struct stat st;
+        if (stat(path_logical_dir, &st) != 0) {
+            log_error(logger, "TRUNCATE: Directorio logical_blocks NO EXISTE: %s", path_logical_dir);
+            log_info(logger, "TRUNCATE: Intentando crear directorio: %s", path_logical_dir);
+            if (mkdir(path_logical_dir, 0755) != 0) {
+                log_error(logger, "TRUNCATE: No se pudo crear directorio: %s (errno=%d: %s)", 
+                          path_logical_dir, errno, strerror(errno));
+                send(fd_cliente, &codigo_error, sizeof(int), 0);
+                goto finalizar;
+            }
+            log_info(logger, "TRUNCATE: Directorio creado exitosamente: %s", path_logical_dir);
+        }
+
         for (int i = bloques_actuales; i < bloques_nuevos; i++) {
             char path_logical[512];
             snprintf(path_logical, sizeof(path_logical), "%s/files/%s/%s/logical_blocks/%06d.dat", punto_montaje, nombre_archivo, tag, i);
@@ -559,10 +630,35 @@ void *atender_truncate(void *arg)
             snprintf(path_block0, sizeof(path_block0),
                      "%s/physical_blocks/block%04d.dat", punto_montaje, 0);
 
+            // ✅ VERIFICAR SI EL ARCHIVO YA EXISTE antes de crear el hard link
+            if (access(path_logical, F_OK) == 0) {
+                // El bloque lógico ya existe, no hacer nada
+                log_info(logger, "TRUNCATE: Bloque lógico %d ya existe, saltando", i);
+                continue;
+            }
+            
+            // ✅ Verificar que block0 existe
+            if (access(path_block0, F_OK) != 0) {
+                log_error(logger, "TRUNCATE: block0000.dat NO EXISTE: %s (errno=%d: %s)", 
+                          path_block0, errno, strerror(errno));
+                send(fd_cliente, &codigo_error, sizeof(int), 0);
+                goto finalizar;
+            }
+
+            log_info(logger, "TRUNCATE: Creando hard link %s -> %s", path_logical, path_block0);
+
             if (link(path_block0, path_logical) == 0) {
                 log_info(logger, "Hard link creado: %s -> block0000.dat", path_logical);
             } else {
-                log_error(logger, "Error creando hard link para bloque lógico %d", i);
+                // ✅ Si falla por EEXIST, no es error crítico
+                if (errno == EEXIST) {
+                    log_info(logger, "TRUNCATE: Bloque lógico %d ya existía (EEXIST), continuando", i);
+                    continue;
+                }
+                log_error(logger, "Error creando hard link para bloque lógico %d (errno=%d: %s)", 
+                          i, errno, strerror(errno));
+                send(fd_cliente, &codigo_error, sizeof(int), 0);
+                goto finalizar;
             }
         }
     }
@@ -582,7 +678,11 @@ void *atender_truncate(void *arg)
             // Verifico si el bloque físico sigue referenciado
             bool sigue_usado = false;
 
-            DIR *dir_files = opendir(strcat(strdup(punto_montaje), "/files"));
+            // ✅ FIX: Construir path correctamente sin memory leak
+            char path_dir_files[512];
+            snprintf(path_dir_files, sizeof(path_dir_files), "%s/files", punto_montaje);
+            
+            DIR *dir_files = opendir(path_dir_files);
             if (dir_files) {
                 struct dirent *entry;
                 while ((entry = readdir(dir_files)) != NULL) {
@@ -598,7 +698,7 @@ void *atender_truncate(void *arg)
                             break;
                         }
                     }
-                    // config_destroy(meta_otro);
+                    config_destroy(meta_otro);  // ✅ FIX: Liberar el config para evitar memory leak
                     if (sigue_usado) break;
                 }
                 closedir(dir_files);

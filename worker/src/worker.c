@@ -621,6 +621,14 @@ int handle_read(char **tokens, int conexion_storage, t_log *worker_logger) {
             // ✅ Crear entrada y agregar a tabla (usar file_tag completo)
             pagina = crear_entrada_pagina(numero_pagina, marco, file_tag);
             t_list* tabla = obtener_tabla(file_tag);
+            
+            // ✅ FIX: Crear la tabla si no existe (para archivos que existen en Storage pero no en esta sesión)
+            if (!tabla) {
+                log_info(worker_logger, "READ: Creando tabla de páginas para %s (archivo existente en Storage)", file_tag);
+                crear_tabla_para_archivo(file_tag);
+                tabla = obtener_tabla(file_tag);
+            }
+            
             list_add(tabla, pagina);
             list_add(paginas_en_memoria, pagina);
         }

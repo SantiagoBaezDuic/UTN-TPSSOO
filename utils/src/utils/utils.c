@@ -811,7 +811,11 @@ void *desalojo_worker(void *arg)
     // ✅ Verificar periódicamente, no solo una vez
     while (1)
     {
-        usleep(data->tiempo_desalojo * 1000);
+        if(data->tiempo_desalojo <= 0) {
+            usleep(10000); // Esperar 10ms si el tiempo de desalojo es 0 o negativo
+        } else {
+            usleep(data->tiempo_desalojo * 1000);
+        }
         
         // ✅ Primero verificar si la tarea terminó (evita use-after-free)
         if (*data->tarea_completada)
