@@ -212,7 +212,18 @@ int main(int argc, char *argv[])
 
             // Crear hilo ejecutor para esta tarea
             pthread_t thread_ejecutor;
+            
+            // ✅ Guardar el thread_id en el contexto para poder cancelarlo si es necesario
+            pthread_mutex_lock(&contexto_global->mutex);
+            contexto_global->thread_ejecutor = thread_ejecutor;
+            pthread_mutex_unlock(&contexto_global->mutex);
+            
             pthread_create(&thread_ejecutor, NULL, hilo_ejecutor, tarea);
+            
+            // ✅ Actualizar el thread_id real después de crear el hilo
+            pthread_mutex_lock(&contexto_global->mutex);
+            contexto_global->thread_ejecutor = thread_ejecutor;
+            pthread_mutex_unlock(&contexto_global->mutex);
 
             // Esperar a que termine (ya sea por completarse o por desalojo)
             pthread_join(thread_ejecutor, NULL);
@@ -275,7 +286,11 @@ int flush_file_tag(char* file_tag, int conexion_storage, t_log* logger) {
         entrada_pagina_t* pagina = list_get(tabla, i);
         
         if (pagina->presente && pagina->modificado) {
-            if (flush_pagina_a_storage(pagina, conexion_storage) != 0) {
+            int flush_result = flush_pagina_a_storage(pagina, conexion_storage);
+            if (flush_result == -2) {
+                return -2;  // Desalojo
+            }
+            if (flush_result != 0) {
                 log_error(logger, "Error al hacer flush de página %d del archivo %s", 
                          pagina->numero_pagina, file_tag);
                 return -1;
@@ -306,6 +321,11 @@ int handle_create(char **tokens, int conexion_storage, t_log *worker_logger) {
 
     int respuesta;
     if (recv(conexion_storage, &respuesta, sizeof(int), MSG_WAITALL) <= 0) {
+        // ✅ Verificar si fue por desalojo
+        if (!debe_continuar_ejecutando()) {
+            log_debug(worker_logger, "CREATE: Desalojo detectado");
+            return -2;
+        }
         log_error(worker_logger, "CREATE: No se pudo recibir respuesta del Storage");
         return -1;
     }
@@ -348,6 +368,12 @@ int handle_truncate(char **tokens, int conexion_storage, t_log *worker_logger) {
 
     int respuesta;
     if (recv(conexion_storage, &respuesta, sizeof(int), MSG_WAITALL) <= 0) {
+        // ✅ Verificar si fue por desalojo
+        if (!debe_continuar_ejecutando()) {
+            log_debug(worker_logger, "TRUNCATE: Desalojo detectado");
+            string_array_destroy(parts);
+            return -2;
+        }
         log_error(worker_logger, "TRUNCATE: No se pudo recibir respuesta del Storage");
         string_array_destroy(parts);
         return -1;
@@ -537,14 +563,29 @@ int handle_write(char **tokens, int conexion_storage, t_log *worker_logger) {
                 
                 // Recibir código de resultado primero
                 int resultado;
-                recv(conexion_storage, &resultado, sizeof(int), MSG_WAITALL);
+                int recv_bytes = recv(conexion_storage, &resultado, sizeof(int), MSG_WAITALL);
+                
+                // ✅ Verificar si fue por desalojo
+                if (recv_bytes <= 0 || !debe_continuar_ejecutando()) {
+                    log_debug(worker_logger, "WRITE: Desalojo detectado durante lectura de página");
+                    string_array_destroy(parts);
+                    return -2;
+                }
                 
                 if (resultado != 0) {
                     log_error(worker_logger, "WRITE: Error del Storage al leer página %d", numero_pagina);
                 }
                 
                 // Recibir contenido
-                recv(conexion_storage, direccion_marco, tamanio_pagina, MSG_WAITALL);
+                recv_bytes = recv(conexion_storage, direccion_marco, tamanio_pagina, MSG_WAITALL);
+                
+                // ✅ Verificar si fue por desalojo
+                if (recv_bytes <= 0 || !debe_continuar_ejecutando()) {
+                    log_debug(worker_logger, "WRITE: Desalojo detectado durante recv contenido");
+                    string_array_destroy(parts);
+                    return -2;
+                }
+                
                 log_debug(worker_logger, "WRITE: Página %d cargada desde Storage", numero_pagina);
             } else {
                 log_debug(worker_logger, "WRITE: Página %d de %s inicializada en ceros (sin READ del Storage)",
@@ -679,7 +720,15 @@ int handle_read(char **tokens, int conexion_storage, t_log *worker_logger) {
             
             // Recibir código de resultado primero
             int resultado;
-            recv(conexion_storage, &resultado, sizeof(int), MSG_WAITALL);
+            int recv_bytes = recv(conexion_storage, &resultado, sizeof(int), MSG_WAITALL);
+            
+            // ✅ Verificar si recv falló (posiblemente por shutdown en desalojo)
+            if (recv_bytes <= 0 || !debe_continuar_ejecutando()) {
+                log_debug(worker_logger, "READ: Desalojo detectado o conexión cerrada (recv=%d)", recv_bytes);
+                free(buffer_lectura);
+                string_array_destroy(parts);
+                return -2;  // Código especial para indicar desalojo
+            }
             
             if (resultado != 0) {
                 log_error(worker_logger, "READ: Error del Storage - lectura fuera del límite");
@@ -689,7 +738,15 @@ int handle_read(char **tokens, int conexion_storage, t_log *worker_logger) {
             }
             
             void* direccion_marco = memoria_worker->espacio_usuario + (marco * tamanio_pagina);
-            recv(conexion_storage, direccion_marco, tamanio_pagina, MSG_WAITALL);
+            recv_bytes = recv(conexion_storage, direccion_marco, tamanio_pagina, MSG_WAITALL);
+            
+            // ✅ Verificar si recv falló (posiblemente por shutdown en desalojo)
+            if (recv_bytes <= 0 || !debe_continuar_ejecutando()) {
+                log_debug(worker_logger, "READ: Desalojo detectado después de recv datos Storage (recv=%d)", recv_bytes);
+                free(buffer_lectura);
+                string_array_destroy(parts);
+                return -2;  // Código especial para indicar desalojo
+            }
             
             log_debug(worker_logger, "READ: Página %d recibida del Storage", numero_pagina);
             
@@ -772,6 +829,13 @@ int handle_tag(char **tokens, int conexion_storage, t_log *worker_logger) {
 
     int respuesta;
     if (recv(conexion_storage, &respuesta, sizeof(int), MSG_WAITALL) <= 0) {
+        // ✅ Verificar si fue por desalojo
+        if (!debe_continuar_ejecutando()) {
+            log_debug(worker_logger, "TAG: Desalojo detectado");
+            string_array_destroy(origen_parts);
+            string_array_destroy(destino_parts);
+            return -2;
+        }
         log_error(worker_logger, "TAG: No se pudo recibir respuesta del Storage");
         string_array_destroy(origen_parts);
         string_array_destroy(destino_parts);
@@ -842,7 +906,11 @@ int handle_commit(char **tokens, int conexion_storage, t_log *worker_logger) {
     int query_id = obtener_query_id();
     
     // ✅ FLUSH implícito antes del COMMIT
-    if (flush_file_tag(file_tag, conexion_storage, worker_logger) != 0) {
+    int flush_result = flush_file_tag(file_tag, conexion_storage, worker_logger);
+    if (flush_result == -2) {
+        return -2;  // Desalojo
+    }
+    if (flush_result != 0) {
         log_error(worker_logger, "COMMIT: Error en flush implícito");
         return -1;
     }
@@ -857,6 +925,11 @@ int handle_commit(char **tokens, int conexion_storage, t_log *worker_logger) {
     
     int respuesta;
     if (recv(conexion_storage, &respuesta, sizeof(int), MSG_WAITALL) <= 0) {
+        // ✅ Verificar si fue por desalojo
+        if (!debe_continuar_ejecutando()) {
+            log_debug(worker_logger, "COMMIT: Desalojo detectado");
+            return -2;
+        }
         log_error(worker_logger, "COMMIT: No se pudo recibir respuesta del Storage");
         return -1;
     }
@@ -880,7 +953,11 @@ int handle_flush(char **tokens, int conexion_storage, t_log *worker_logger) {
     
     char* file_tag = tokens[1];
     
-    if (flush_file_tag(file_tag, conexion_storage, worker_logger) != 0) {
+    int flush_result = flush_file_tag(file_tag, conexion_storage, worker_logger);
+    if (flush_result == -2) {
+        return -2;  // Desalojo
+    }
+    if (flush_result != 0) {
         return -1;
     }
     
@@ -913,6 +990,11 @@ int handle_delete(char **tokens, int conexion_storage, t_log *worker_logger)
 
     int respuesta;
     if (recv(conexion_storage, &respuesta, sizeof(int), MSG_WAITALL) <= 0) {
+        // ✅ Verificar si fue por desalojo
+        if (!debe_continuar_ejecutando()) {
+            log_debug(worker_logger, "DELETE: Desalojo detectado");
+            return -2;
+        }
         log_error(worker_logger, "DELETE: No se pudo recibir respuesta del Storage");
         return -1;
     }
@@ -1079,6 +1161,13 @@ void enviar_notificacion_read(const char* file_tag, const char* contenido, int t
         return;
     }
     
+    // ✅ No enviar NOTIF_READ si ya se solicitó desalojo
+    if (!contexto_global->ejecutando) {
+        pthread_mutex_unlock(&contexto_global->mutex);
+        log_debug(worker_logger, "Notificación de lectura cancelada - desalojo en progreso");
+        return;
+    }
+    
     int query_id = contexto_global->tarea_actual->Id;
     pthread_mutex_unlock(&contexto_global->mutex);
     
@@ -1139,6 +1228,19 @@ void *hilo_escucha_master(void *arg)
         case DESALOJO:
             log_info(worker_logger, "## Query %d: Desalojada por pedido del Master", obtener_query_id());
             solicitar_desalojo();
+            
+            // ✅ Cancelar el hilo ejecutor si está bloqueado en recv()
+            pthread_mutex_lock(&contexto_global->mutex);
+            pthread_t ejecutor = contexto_global->thread_ejecutor;
+            pthread_mutex_unlock(&contexto_global->mutex);
+            
+            if (ejecutor != 0) {
+                pthread_cancel(ejecutor);
+                log_debug(worker_logger, "🔴 Hilo ejecutor cancelado");
+            }
+            
+            // ✅ Enviar respuesta de desalojo INMEDIATAMENTE desde el hilo de escucha
+            enviar_respuesta_desalojo();
             log_debug(worker_logger, "🔚 Hilo de escucha terminando por desalojo");
             return NULL;  // ✅ Terminar el hilo después de desalojar
 
@@ -1318,6 +1420,12 @@ void *hilo_ejecutor(void *arg)
 
         string_array_destroy(tokens);
 
+        // ✅ -2 significa desalojo durante la operación, no es un error real
+        if (result == -2) {
+            log_debug(worker_logger, "Desalojo detectado durante instrucción en PC=%d", linea_actual);
+            goto finalizar_ejecucion;  // Salir sin marcar error
+        }
+
         if (result != 0)
         {
             log_error(worker_logger, "Error ejecutando instrucción en PC=%d", linea_actual);
@@ -1386,8 +1494,9 @@ finalizar_ejecucion:
     }
     else if (fue_desalojado)
     {
-        log_debug(worker_logger, "Tarea ID %d desalojada en PC: %d", tarea->Id, linea_actual);
-        enviar_respuesta_desalojo();
+        log_debug(worker_logger, "Tarea ID %d desalojada en PC: %d (respuesta ya enviada por hilo escucha)", tarea->Id, linea_actual);
+        // ✅ NO enviar respuesta aquí, ya la envió el hilo de escucha
+        // enviar_respuesta_desalojo();
     }
 
     liberar_tarea(tarea);

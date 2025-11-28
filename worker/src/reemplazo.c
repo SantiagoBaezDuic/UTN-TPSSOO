@@ -203,6 +203,10 @@ int flush_pagina_a_storage(entrada_pagina_t* pagina, int conexion_storage) {
     // Esperar respuesta del Storage
     int respuesta;
     if (recv(conexion_storage, &respuesta, sizeof(int), MSG_WAITALL) <= 0) {
+        // ✅ Verificar si fue por desalojo
+        if (!debe_continuar_ejecutando()) {
+            return -2;  // Código especial para desalojo
+        }
         return -1;
     }
     

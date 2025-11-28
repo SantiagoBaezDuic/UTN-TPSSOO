@@ -727,15 +727,36 @@ void *recibir_resultado(void *arg)
             log_info(data->logger, "## Se envía un mensaje de lectura de la Query %d en el Worker %d al Query Control",
                      query_id, data->socket_cliente);
             
+            // ✅ Si el QC ya se desconectó, no intentar reenviar
+            if (data->qc_desconectado && *data->qc_desconectado) {
+                free(file_tag);
+                free(contenido);
+                continue;
+            }
+            
             // ✅ Reenviar notificación a Query Control con file_tag y contenido
             int fd_query_control = data->tarea->fd_socket;
             int notif_op = NOTIF_READ;
-            send(fd_query_control, &notif_op, sizeof(int), 0);
-            send(fd_query_control, &query_id, sizeof(int), 0);
-            send(fd_query_control, &len_file_tag, sizeof(int), 0);
-            send(fd_query_control, file_tag, len_file_tag, 0);
-            send(fd_query_control, &tamanio_contenido, sizeof(int), 0);
-            send(fd_query_control, contenido, tamanio_contenido, 0);
+            int send_result = send(fd_query_control, &notif_op, sizeof(int), MSG_NOSIGNAL);
+            
+            // ✅ Verificar si Query Control se desconectó
+            if (send_result <= 0) {
+                log_info(data->logger, "## Se desconecta un Query Control. Se finaliza la Query %d con prioridad %d. Nivel multiprocesamiento %d",
+                         query_id, data->tarea->prioridad, list_size(data->lista_tareas));
+                // ✅ Marcar como desconectado (para que el hilo de desalojo envíe DESALOJO)
+                if (data->qc_desconectado) {
+                    *data->qc_desconectado = true;
+                }
+                free(file_tag);
+                free(contenido);
+                continue;
+            }
+            
+            send(fd_query_control, &query_id, sizeof(int), MSG_NOSIGNAL);
+            send(fd_query_control, &len_file_tag, sizeof(int), MSG_NOSIGNAL);
+            send(fd_query_control, file_tag, len_file_tag, MSG_NOSIGNAL);
+            send(fd_query_control, &tamanio_contenido, sizeof(int), MSG_NOSIGNAL);
+            send(fd_query_control, contenido, tamanio_contenido, MSG_NOSIGNAL);
             
             free(file_tag);
             free(contenido);
@@ -768,14 +789,19 @@ void *recibir_resultado(void *arg)
     int resultado_pc = resultado->PC;
     int fd_query_control = data->tarea->fd_socket;
     bool liberar_resultado = true;
+    bool qc_desconectado = data->qc_desconectado && *data->qc_desconectado;
     
     if (cod_op == PAQUETE)
     {
         // ✅ Log obligatorio: Finalización de Query
         log_info(data->logger, "## Se terminó la Query %d en el Worker %d", tarea_id, data->socket_cliente);
         
-        // Enviar resultado al query_control
-        if (reenviar_resultado_query(fd_query_control, cod_op, resultado) != 0)
+        // ✅ Si el QC ya se desconectó, no intentar enviar resultado
+        if (qc_desconectado)
+        {
+            log_debug(data->logger, "QC ya desconectado, descartando resultado de tarea %d", tarea_id);
+        }
+        else if (reenviar_resultado_query(fd_query_control, cod_op, resultado) != 0)
         {
             // ✅ Log obligatorio: Desconexión Query Control
             log_info(data->logger, "## Se desconecta un Query Control. Se finaliza la Query %d con prioridad %d. Nivel multiprocesamiento %d",
@@ -794,7 +820,12 @@ void *recibir_resultado(void *arg)
     {
         log_debug(data->logger, "Tarea ID %d finalizada con error", tarea_id);
         
-        if (reenviar_resultado_query(fd_query_control, cod_op, resultado) != 0)
+        // ✅ Si el QC ya se desconectó, no intentar enviar resultado
+        if (qc_desconectado)
+        {
+            log_debug(data->logger, "QC ya desconectado, descartando resultado de error de tarea %d", tarea_id);
+        }
+        else if (reenviar_resultado_query(fd_query_control, cod_op, resultado) != 0)
         {
             // ✅ Log obligatorio: Desconexión Query Control
             log_info(data->logger, "## Se desconecta un Query Control. Se finaliza la Query %d con prioridad %d. Nivel multiprocesamiento %d",
@@ -813,38 +844,46 @@ void *recibir_resultado(void *arg)
     {
         log_debug(data->logger, "Tarea ID %d fue desalojada en PC %d", tarea_id, resultado_pc);
         
-        pthread_mutex_lock(&mutex_tareas);
-        list_add(data->lista_tareas, resultado);
-        pthread_mutex_unlock(&mutex_tareas);
-        
-        liberar_resultado = false;
-        
-        // ✅ Si el algoritmo es AGING, reiniciar el aging para la tarea desalojada
-        if (data->algoritmo && !strcmp(data->algoritmo, "AGING"))
+        // ✅ Si el QC se desconectó, NO reencolar la tarea (no tiene sentido)
+        if (qc_desconectado)
         {
-            log_debug(data->logger, "Reiniciando aging para tarea desalojada ID %d con prioridad %d", 
-                     resultado->Id, resultado->prioridad);
-            
-            t_attend_client_data *data_aging = malloc(sizeof(t_attend_client_data));
-            CHECK_NULL(data_aging, "malloc data_aging");
-            
-            data_aging->tarea = resultado;
-            data_aging->tiempo = data->tiempo;
-            data_aging->logger = data->logger;
-            data_aging->lista_tareas = data->lista_tareas;
-            data_aging->algoritmo = data->algoritmo;
-            
-            pthread_t hilo_aging;
-            CHECK_PTHREAD(pthread_create(&hilo_aging, NULL,
-                                         (void *(*)(void *))aging_thread, data_aging),
-                          "pthread_create aging");
-
-            pthread_detach(hilo_aging);
-        
+            log_debug(data->logger, "QC desconectado, descartando tarea desalojada %d (no se reencola)", tarea_id);
+            liberar_resultado = true;  // Liberar porque no la reencolamos
         }
-        
-        // Señalizar que hay una tarea en cola
-        pthread_cond_signal(&cond_tareas);
+        else
+        {
+            pthread_mutex_lock(&mutex_tareas);
+            list_add(data->lista_tareas, resultado);
+            pthread_mutex_unlock(&mutex_tareas);
+            
+            liberar_resultado = false;
+            
+            // ✅ Si el algoritmo es AGING, reiniciar el aging para la tarea desalojada
+            if (data->algoritmo && !strcmp(data->algoritmo, "AGING"))
+            {
+                log_debug(data->logger, "Reiniciando aging para tarea desalojada ID %d con prioridad %d", 
+                         resultado->Id, resultado->prioridad);
+                
+                t_attend_client_data *data_aging = malloc(sizeof(t_attend_client_data));
+                CHECK_NULL(data_aging, "malloc data_aging");
+            
+                data_aging->tarea = resultado;
+                data_aging->tiempo = data->tiempo;
+                data_aging->logger = data->logger;
+                data_aging->lista_tareas = data->lista_tareas;
+                data_aging->algoritmo = data->algoritmo;
+                
+                pthread_t hilo_aging;
+                CHECK_PTHREAD(pthread_create(&hilo_aging, NULL,
+                                             (void *(*)(void *))aging_thread, data_aging),
+                              "pthread_create aging");
+
+                pthread_detach(hilo_aging);
+            }
+            
+            // Señalizar que hay una tarea en cola
+            pthread_cond_signal(&cond_tareas);
+        }
     }
     
     // Devolver worker a la lista
@@ -910,6 +949,26 @@ void *desalojo_worker(void *arg)
         {
             log_debug(data->logger, "Tarea ID %d completada, terminando hilo de desalojo", data->tarea_id);
             free(data->tarea_completada);
+            if (data->qc_desconectado) free(data->qc_desconectado);
+            free(data);
+            return NULL;
+        }
+        
+        // ✅ Verificar si el Query Control se desconectó
+        if (data->qc_desconectado && *data->qc_desconectado)
+        {
+            log_debug(data->logger, "QC desconectado, enviando desalojo a Worker para Query %d", data->tarea_id);
+            
+            // ✅ Log obligatorio: Desalojo por desconexión de QC
+            log_info(data->logger, "## Se desaloja la Query %d (%d) del Worker %d - Motivo: DESCONEXION_QC",
+                     data->tarea_id, data->tarea_prioridad, data->socket_cliente);
+            
+            // Enviar señal de desalojo al worker
+            int cod_op = DESALOJO;
+            send(data->socket_cliente, &cod_op, sizeof(int), MSG_NOSIGNAL);
+            
+            free(data->tarea_completada);
+            free(data->qc_desconectado);
             free(data);
             return NULL;
         }
@@ -935,6 +994,7 @@ void *desalojo_worker(void *arg)
         {
             log_debug(data->logger, "Tarea ID %d ya fue desalojada, terminando hilo de desalojo", data->tarea_id);
             free(data->tarea_completada);
+            if (data->qc_desconectado) free(data->qc_desconectado);
             free(data);
             return NULL;
         }
@@ -962,6 +1022,7 @@ void *desalojo_worker(void *arg)
             {
                 log_debug(data->logger, "Tarea ID %d completó antes de desalojar, terminando hilo", data->tarea_id);
                 free(data->tarea_completada);
+                if (data->qc_desconectado) free(data->qc_desconectado);
                 free(data);
                 return NULL;
             }
@@ -980,6 +1041,7 @@ void *desalojo_worker(void *arg)
             }
             
             free(data->tarea_completada);
+            if (data->qc_desconectado) free(data->qc_desconectado);
             free(data);
             return NULL;
         }
@@ -989,6 +1051,7 @@ void *desalojo_worker(void *arg)
     }
     
     free(data->tarea_completada);
+    if (data->qc_desconectado) free(data->qc_desconectado);
     free(data);
     return NULL;
 }
@@ -1023,6 +1086,33 @@ void *algoritmo_fifo(t_attend_client_data *arg)
     // ✅ Log obligatorio: Envío de Query a Worker
     log_info(arg->logger, "## Se envía la Query %d (%d) al Worker %d", tarea->Id, tarea->prioridad, socket_worker);
 
+    // ✅ Flag compartida para indicar desconexión del QC
+    bool *qc_desconectado = malloc(sizeof(bool));
+    CHECK_NULL(qc_desconectado, "malloc qc_desconectado fifo");
+    *qc_desconectado = false;
+    
+    // ✅ Flag compartida para indicar cuando la tarea termina
+    bool *tarea_completada = malloc(sizeof(bool));
+    CHECK_NULL(tarea_completada, "malloc tarea_completada fifo");
+    *tarea_completada = false;
+    
+    // ✅ Hilo de desalojo para FIFO (solo para desconexión de QC)
+    pthread_t hilo_desalojo;
+    t_attend_client_data_desalojo *desalojo_data = malloc(sizeof(t_attend_client_data_desalojo));
+    CHECK_NULL(desalojo_data, "malloc desalojo_data fifo");
+
+    desalojo_data->socket_cliente = socket_worker;
+    desalojo_data->lista_tareas = arg->lista_tareas;
+    desalojo_data->tarea_id = tarea->Id;
+    desalojo_data->tarea_prioridad = tarea->prioridad;
+    desalojo_data->logger = arg->logger;
+    desalojo_data->tiempo_desalojo = 0;  // ✅ FIFO no tiene tiempo de desalojo por prioridad
+    desalojo_data->tarea_completada = tarea_completada;
+    desalojo_data->qc_desconectado = qc_desconectado;
+
+    CHECK_PTHREAD(pthread_create(&hilo_desalojo, NULL, (void *)desalojo_worker, desalojo_data), "pthread_create desalojo fifo");
+    pthread_detach(hilo_desalojo);
+
     // Recibir resultado de la tarea
     pthread_t hilo_resultado;
     t_attend_client_data_result *resultado_data = malloc(sizeof(t_attend_client_data_result));
@@ -1034,7 +1124,8 @@ void *algoritmo_fifo(t_attend_client_data *arg)
     resultado_data->logger = arg->logger;
     resultado_data->lista_tareas = arg->lista_tareas;
     resultado_data->lista_worker = arg->lista_worker;
-    resultado_data->tarea_completada = NULL; // ✅ FIFO no usa desalojo
+    resultado_data->tarea_completada = tarea_completada;
+    resultado_data->qc_desconectado = qc_desconectado;
     resultado_data->tiempo = arg->tiempo;
     resultado_data->algoritmo = arg->algoritmo;
 
@@ -1083,6 +1174,11 @@ void *algoritmo_aging(t_attend_client_data *arg)
     CHECK_NULL(tarea_completada, "malloc tarea_completada aging");
     *tarea_completada = false;
     
+    // ✅ Flag compartida para indicar desconexión del QC
+    bool *qc_desconectado = malloc(sizeof(bool));
+    CHECK_NULL(qc_desconectado, "malloc qc_desconectado aging");
+    *qc_desconectado = false;
+    
     // Desalojo
     pthread_t hilo_desalojo;
     t_attend_client_data_desalojo *desalojo_data = malloc(sizeof(t_attend_client_data_desalojo));
@@ -1096,6 +1192,7 @@ void *algoritmo_aging(t_attend_client_data *arg)
     desalojo_data->logger = arg->logger;
 	desalojo_data->tiempo_desalojo = arg->tiempo;
     desalojo_data->tarea_completada = tarea_completada; // ✅ Flag compartida
+    desalojo_data->qc_desconectado = qc_desconectado;   // ✅ Flag compartida
 
     CHECK_PTHREAD(pthread_create(&hilo_desalojo, NULL, (void *)desalojo_worker, desalojo_data), "pthread_create desalojo aging");
 
@@ -1114,6 +1211,7 @@ void *algoritmo_aging(t_attend_client_data *arg)
     resultado_data->lista_tareas = arg->lista_tareas;
     resultado_data->lista_worker = arg->lista_worker;
     resultado_data->tarea_completada = tarea_completada; // ✅ Pasar flag
+    resultado_data->qc_desconectado = qc_desconectado;   // ✅ Pasar flag
     resultado_data->tiempo = arg->tiempo;                // ✅ Para aging de tareas desalojadas
     resultado_data->algoritmo = arg->algoritmo;          // ✅ Para saber si reiniciar aging
 
@@ -1354,31 +1452,32 @@ int reenviar_resultado_query(int socket_query, int cod_op, t_tarea *tarea)
 {
     int ret;
 
-    ret = send(socket_query, &cod_op, sizeof(int), 0);
-    CHECK_NEG1(ret, "send cod_op resultado");
+    // ✅ Usar MSG_NOSIGNAL para evitar SIGPIPE y poder detectar desconexión
+    ret = send(socket_query, &cod_op, sizeof(int), MSG_NOSIGNAL);
+    if (ret <= 0) return -1;
 
     int cod_tarea = TAREA;
-    ret = send(socket_query, &cod_tarea, sizeof(int), 0);
-    CHECK_NEG1(ret, "send cod_tarea resultado");
+    ret = send(socket_query, &cod_tarea, sizeof(int), MSG_NOSIGNAL);
+    if (ret <= 0) return -1;
 
-    ret = send(socket_query, &(tarea->prioridad), sizeof(int), 0);
-    CHECK_NEG1(ret, "send prioridad resultado");
+    ret = send(socket_query, &(tarea->prioridad), sizeof(int), MSG_NOSIGNAL);
+    if (ret <= 0) return -1;
 
-    ret = send(socket_query, &(tarea->fd_socket), sizeof(int), 0);
-    CHECK_NEG1(ret, "send fd_socket resultado");
+    ret = send(socket_query, &(tarea->fd_socket), sizeof(int), MSG_NOSIGNAL);
+    if (ret <= 0) return -1;
 
-    ret = send(socket_query, &(tarea->Id), sizeof(int), 0);
-    CHECK_NEG1(ret, "send Id resultado");
+    ret = send(socket_query, &(tarea->Id), sizeof(int), MSG_NOSIGNAL);
+    if (ret <= 0) return -1;
 
-    ret = send(socket_query, &(tarea->PC), sizeof(int), 0);
-    CHECK_NEG1(ret, "send PC resultado");
+    ret = send(socket_query, &(tarea->PC), sizeof(int), MSG_NOSIGNAL);
+    if (ret <= 0) return -1;
 
     int len = strlen(tarea->file_path) + 1;
-    ret = send(socket_query, &len, sizeof(int), 0);
-    CHECK_NEG1(ret, "send len resultado");
+    ret = send(socket_query, &len, sizeof(int), MSG_NOSIGNAL);
+    if (ret <= 0) return -1;
 
-    ret = send(socket_query, tarea->file_path, len, 0);
-    CHECK_NEG1(ret, "send file_path resultado");
+    ret = send(socket_query, tarea->file_path, len, MSG_NOSIGNAL);
+    if (ret <= 0) return -1;
 
     return 0;
 }

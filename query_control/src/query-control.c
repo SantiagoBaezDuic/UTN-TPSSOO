@@ -8,7 +8,7 @@ int main(int argc, char* argv[]) {
     char* ip_master; 
     char* puerto_master; 
     int conexion; 
-    char* prioridad = argv[3]; 
+    char* prioridad = argv[3] < 0 ? 0 : argv[3];
     char* archivo_config = argv[1]; 
     char* archivo_query = argv[2];
 

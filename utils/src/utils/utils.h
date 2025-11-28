@@ -125,6 +125,7 @@ typedef struct
 	t_list* lista_tareas; 
 	t_list* lista_worker;
 	bool *tarea_completada; // Flag para notificar al hilo de desalojo
+	bool *qc_desconectado;  // ✅ Flag para indicar que el QC se desconectó
 	int tiempo;             // Tiempo de aging
 	char* algoritmo;        // Algoritmo de planificación
 } t_attend_client_data_result;
@@ -139,6 +140,7 @@ typedef struct
 	t_list* lista_worker;
 	int tiempo_desalojo;
 	bool *tarea_completada; // Flag compartida para indicar que terminó
+	bool *qc_desconectado;  // ✅ Flag compartida para indicar desconexión del QC
 } t_attend_client_data_desalojo;
 
 typedef struct

@@ -28,6 +28,7 @@ typedef struct {
     int conexion_master;
     int conexion_storage;
     FILE *archivo_actual;
+    pthread_t thread_ejecutor;  // ✅ Para poder cancelar el hilo si es necesario
 } t_contexto_ejecucion;
 
 // ← NUEVAS funciones
