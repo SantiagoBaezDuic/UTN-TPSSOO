@@ -2,7 +2,7 @@
 set -u
 set -o pipefail
 
-ROOT="/home/utnso/tp/tp-2025-2c-Los-Kernelitos"
+ROOT="/home/utnso/tp-2025-2c-Los-Kernelitos"
 CONFIG_DIR="$ROOT/configs"
 QC_DIR="$ROOT/query_control"
 
