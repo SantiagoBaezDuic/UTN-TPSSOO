@@ -677,7 +677,7 @@ void *recibir_resultado(void *arg)
             return NULL;
         }
         
-        // ✅ Manejar NOTIF_READ: Recibir query_id y reenviar a Query Control
+        // ✅ Manejar NOTIF_READ: Recibir query_id, file_tag y contenido, reenviar a Query Control
         if (cod_op == NOTIF_READ)
         {
             int query_id;
@@ -687,15 +687,58 @@ void *recibir_resultado(void *arg)
                 continue;
             }
             
+            // Recibir file_tag
+            int len_file_tag;
+            bytes = recv(data->socket_cliente, &len_file_tag, sizeof(int), MSG_WAITALL);
+            if (bytes <= 0) {
+                log_warning(data->logger, "Error recibiendo len_file_tag de NOTIF_READ");
+                continue;
+            }
+            
+            char *file_tag = malloc(len_file_tag + 1);
+            bytes = recv(data->socket_cliente, file_tag, len_file_tag, MSG_WAITALL);
+            if (bytes <= 0) {
+                log_warning(data->logger, "Error recibiendo file_tag de NOTIF_READ");
+                free(file_tag);
+                continue;
+            }
+            file_tag[len_file_tag] = '\0';
+            
+            // Recibir contenido
+            int tamanio_contenido;
+            bytes = recv(data->socket_cliente, &tamanio_contenido, sizeof(int), MSG_WAITALL);
+            if (bytes <= 0) {
+                log_warning(data->logger, "Error recibiendo tamanio_contenido de NOTIF_READ");
+                free(file_tag);
+                continue;
+            }
+            
+            char *contenido = malloc(tamanio_contenido + 1);
+            bytes = recv(data->socket_cliente, contenido, tamanio_contenido, MSG_WAITALL);
+            if (bytes <= 0) {
+                log_warning(data->logger, "Error recibiendo contenido de NOTIF_READ");
+                free(file_tag);
+                free(contenido);
+                continue;
+            }
+            contenido[tamanio_contenido] = '\0';
+            
             // ✅ Log obligatorio: Lectura
             log_info(data->logger, "## Se envía un mensaje de lectura de la Query %d en el Worker %d al Query Control",
                      query_id, data->socket_cliente);
             
-            // ✅ Reenviar notificación a Query Control
+            // ✅ Reenviar notificación a Query Control con file_tag y contenido
             int fd_query_control = data->tarea->fd_socket;
             int notif_op = NOTIF_READ;
             send(fd_query_control, &notif_op, sizeof(int), 0);
             send(fd_query_control, &query_id, sizeof(int), 0);
+            send(fd_query_control, &len_file_tag, sizeof(int), 0);
+            send(fd_query_control, file_tag, len_file_tag, 0);
+            send(fd_query_control, &tamanio_contenido, sizeof(int), 0);
+            send(fd_query_control, contenido, tamanio_contenido, 0);
+            
+            free(file_tag);
+            free(contenido);
             
             // Continuar esperando más mensajes
             continue;

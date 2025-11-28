@@ -103,7 +103,26 @@ int main(int argc, char* argv[]) {
         if (cod_op == NOTIF_READ) {
             int query_id;
             recv(conexion, &query_id, sizeof(int), MSG_WAITALL);
-            log_info(logger, "## Lectura recibida de Query %d", query_id);
+            
+            // Recibir file_tag
+            int len_file_tag;
+            recv(conexion, &len_file_tag, sizeof(int), MSG_WAITALL);
+            char *file_tag = malloc(len_file_tag + 1);
+            recv(conexion, file_tag, len_file_tag, MSG_WAITALL);
+            file_tag[len_file_tag] = '\0';
+            
+            // Recibir contenido
+            int tamanio_contenido;
+            recv(conexion, &tamanio_contenido, sizeof(int), MSG_WAITALL);
+            char *contenido = malloc(tamanio_contenido + 1);
+            recv(conexion, contenido, tamanio_contenido, MSG_WAITALL);
+            contenido[tamanio_contenido] = '\0';
+            
+            // ✅ Log obligatorio: Lectura de File
+            log_info(logger, "## Lectura realizada: File %s, contenido: %s", file_tag, contenido);
+            
+            free(file_tag);
+            free(contenido);
             continue;  // Seguir esperando más mensajes
         }
         

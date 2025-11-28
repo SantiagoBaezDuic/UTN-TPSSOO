@@ -735,8 +735,8 @@ int handle_read(char **tokens, int conexion_storage, t_log *worker_logger) {
     log_info(worker_logger, "## Query %d: - Instrucción realizada: READ %s %d %d bytes", 
              query_id, file_tag, dir_base, tamanio_lectura);
     
-    // ✅ Notificar a Master sobre la lectura
-    enviar_notificacion_read();
+    // ✅ Notificar a Master sobre la lectura (con file_tag y contenido)
+    enviar_notificacion_read(file_tag, buffer_lectura, tamanio_lectura);
     
     free(buffer_lectura);
     string_array_destroy(parts);
@@ -1069,8 +1069,8 @@ void enviar_respuesta_desalojo()
     free(respuesta);
 }
 
-// ✅ Enviar notificación de lectura a Master
-void enviar_notificacion_read(void)
+// ✅ Enviar notificación de lectura a Master con file_tag y contenido
+void enviar_notificacion_read(const char* file_tag, const char* contenido, int tamanio)
 {
     pthread_mutex_lock(&contexto_global->mutex);
     
@@ -1089,7 +1089,16 @@ void enviar_notificacion_read(void)
     // Enviar query_id
     send(contexto_global->conexion_master, &query_id, sizeof(int), 0);
     
-    log_debug(worker_logger, "Notificación de lectura enviada a Master para Query %d", query_id);
+    // Enviar file_tag (longitud + string)
+    int len_file_tag = strlen(file_tag) + 1;
+    send(contexto_global->conexion_master, &len_file_tag, sizeof(int), 0);
+    send(contexto_global->conexion_master, file_tag, len_file_tag, 0);
+    
+    // Enviar contenido (longitud + datos)
+    send(contexto_global->conexion_master, &tamanio, sizeof(int), 0);
+    send(contexto_global->conexion_master, contenido, tamanio, 0);
+    
+    log_debug(worker_logger, "Notificación de lectura enviada a Master para Query %d - File: %s", query_id, file_tag);
 }
 
 void *hilo_escucha_master(void *arg)

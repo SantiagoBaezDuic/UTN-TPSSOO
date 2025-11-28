@@ -36,7 +36,7 @@ void destruir_contexto(void);
 bool debe_continuar_ejecutando(void);
 void solicitar_desalojo(void);
 void enviar_respuesta_desalojo(void);
-void enviar_notificacion_read(void);  // ✅ Notificar a Master cuando se hace READ
+void enviar_notificacion_read(const char* file_tag, const char* contenido, int tamanio);  // ✅ Notificar a Master cuando se hace READ
 void *hilo_escucha_master(void *arg);
 void *hilo_ejecutor(void *arg);
 int obtener_query_id(void);  // ✅ Para usar en reemplazo.c
