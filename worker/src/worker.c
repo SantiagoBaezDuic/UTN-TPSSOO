@@ -735,6 +735,9 @@ int handle_read(char **tokens, int conexion_storage, t_log *worker_logger) {
     log_info(worker_logger, "## Query %d: - Instrucción realizada: READ %s %d %d bytes", 
              query_id, file_tag, dir_base, tamanio_lectura);
     
+    // ✅ Notificar a Master sobre la lectura
+    enviar_notificacion_read();
+    
     free(buffer_lectura);
     string_array_destroy(parts);
     return 0;
@@ -1064,6 +1067,29 @@ void enviar_respuesta_desalojo()
 
     free(respuesta->file_path);
     free(respuesta);
+}
+
+// ✅ Enviar notificación de lectura a Master
+void enviar_notificacion_read(void)
+{
+    pthread_mutex_lock(&contexto_global->mutex);
+    
+    if (!contexto_global->tarea_actual) {
+        pthread_mutex_unlock(&contexto_global->mutex);
+        return;
+    }
+    
+    int query_id = contexto_global->tarea_actual->Id;
+    pthread_mutex_unlock(&contexto_global->mutex);
+    
+    // Enviar código de operación NOTIF_READ
+    int cod_op = NOTIF_READ;
+    send(contexto_global->conexion_master, &cod_op, sizeof(int), 0);
+    
+    // Enviar query_id
+    send(contexto_global->conexion_master, &query_id, sizeof(int), 0);
+    
+    log_debug(worker_logger, "Notificación de lectura enviada a Master para Query %d", query_id);
 }
 
 void *hilo_escucha_master(void *arg)

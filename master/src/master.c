@@ -107,7 +107,8 @@ int main(int argc, char *argv[])
             list_add(workers, (void *)(intptr_t)thread_data->socket_cliente);
             pthread_mutex_unlock(&mutex_workers);
             
-            log_info(logger, "Se conecta el worker %d - cantidad total de workers %d", 
+            // ✅ Log obligatorio: Conexión de Worker
+            log_info(logger, "## Se conecta el Worker %d - Cantidad total de Workers: %d", 
                      thread_data->workerId, list_size(workers));
             
             // Señalizar que hay un worker disponible

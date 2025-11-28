@@ -81,19 +81,35 @@ int main(int argc, char* argv[]) {
     log_info(logger, "## Solicitud de ejecución de Query: %s, prioridad: %s", archivo_query, prioridad);
 
     // Esperar respuesta del master
+    int cod_op;
     
-    // 1. Recibir código de operación (PAQUETE o MENSAJE)
-    int cod_op = recibir_operacion(conexion);
-    
-    if (cod_op == -1) {
-        log_error(logger, "## Query Finalizada - DESCONEXION");
-        close(conexion);
-        config_destroy(config);
-        log_destroy(logger);
-        return 1;
+    // ✅ Loop para manejar notificaciones de lectura antes del resultado final
+    while (1)
+    {
+        // 1. Recibir código de operación
+        cod_op = recibir_operacion(conexion);
+        
+        if (cod_op == -1) {
+            log_error(logger, "## Query Finalizada - DESCONEXION");
+            close(conexion);
+            config_destroy(config);
+            log_destroy(logger);
+            return 1;
+        }
+        
+        log_debug(logger, "Codigo de operacion recibido: %d", cod_op);
+        
+        // ✅ Manejar notificación de lectura
+        if (cod_op == NOTIF_READ) {
+            int query_id;
+            recv(conexion, &query_id, sizeof(int), MSG_WAITALL);
+            log_info(logger, "## Lectura recibida de Query %d", query_id);
+            continue;  // Seguir esperando más mensajes
+        }
+        
+        // Si es PAQUETE o MENSAJE, salir del loop
+        break;
     }
-    
-    log_debug(logger, "Codigo de operacion recibido: %d", cod_op);
     
     // 2. Recibir código TAREA
     int cod_tarea = recibir_operacion(conexion);

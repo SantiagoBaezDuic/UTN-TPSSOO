@@ -25,6 +25,7 @@ typedef enum
 	DESALOJO,
 	RESPUESTA_DESALOJO,
 	TAREA,
+	NOTIF_READ,  // Notificación de lectura de Worker a Master
 } op_code;
 
 typedef enum
