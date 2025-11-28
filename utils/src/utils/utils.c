@@ -673,6 +673,11 @@ void *recibir_resultado(void *arg)
             
             close(data->socket_cliente);
             liberar_tarea(data->tarea);
+            
+            // ✅ Liberar flags compartidas
+            if (data->tarea_completada) free(data->tarea_completada);
+            if (data->qc_desconectado) free(data->qc_desconectado);
+            
             free(data);
             return NULL;
         }
@@ -901,6 +906,12 @@ void *recibir_resultado(void *arg)
     }
     
     liberar_tarea(data->tarea);
+    
+    // ✅ Liberar las flags compartidas (recibir_resultado es el "dueño" de estas flags)
+    // desalojo_worker solo las lee, no las libera
+    if (data->tarea_completada) free(data->tarea_completada);
+    if (data->qc_desconectado) free(data->qc_desconectado);
+    
     free(data);
     
     return NULL;
@@ -948,8 +959,7 @@ void *desalojo_worker(void *arg)
         if (*data->tarea_completada)
         {
             log_debug(data->logger, "Tarea ID %d completada, terminando hilo de desalojo", data->tarea_id);
-            free(data->tarea_completada);
-            if (data->qc_desconectado) free(data->qc_desconectado);
+            // ✅ NO liberar flags aquí - recibir_resultado las libera
             free(data);
             return NULL;
         }
@@ -967,8 +977,7 @@ void *desalojo_worker(void *arg)
             int cod_op = DESALOJO;
             send(data->socket_cliente, &cod_op, sizeof(int), MSG_NOSIGNAL);
             
-            free(data->tarea_completada);
-            free(data->qc_desconectado);
+            // ✅ NO liberar flags aquí - recibir_resultado las libera
             free(data);
             return NULL;
         }
@@ -993,8 +1002,7 @@ void *desalojo_worker(void *arg)
         if (tarea_reencolada)
         {
             log_debug(data->logger, "Tarea ID %d ya fue desalojada, terminando hilo de desalojo", data->tarea_id);
-            free(data->tarea_completada);
-            if (data->qc_desconectado) free(data->qc_desconectado);
+            // ✅ NO liberar flags aquí - recibir_resultado las libera
             free(data);
             return NULL;
         }
@@ -1021,8 +1029,7 @@ void *desalojo_worker(void *arg)
             if (*data->tarea_completada)
             {
                 log_debug(data->logger, "Tarea ID %d completó antes de desalojar, terminando hilo", data->tarea_id);
-                free(data->tarea_completada);
-                if (data->qc_desconectado) free(data->qc_desconectado);
+                // ✅ NO liberar flags aquí - recibir_resultado las libera
                 free(data);
                 return NULL;
             }
@@ -1040,8 +1047,7 @@ void *desalojo_worker(void *arg)
                 log_error(data->logger, "Error al enviar señal de desalojo al worker");
             }
             
-            free(data->tarea_completada);
-            if (data->qc_desconectado) free(data->qc_desconectado);
+            // ✅ NO liberar flags aquí - recibir_resultado las libera
             free(data);
             return NULL;
         }
@@ -1050,8 +1056,8 @@ void *desalojo_worker(void *arg)
                  data->tarea_id, data->tarea_prioridad);
     }
     
-    free(data->tarea_completada);
-    if (data->qc_desconectado) free(data->qc_desconectado);
+    // ✅ Este código nunca debería alcanzarse (while infinito con returns)
+    // pero por seguridad NO liberamos flags aquí - recibir_resultado las libera
     free(data);
     return NULL;
 }

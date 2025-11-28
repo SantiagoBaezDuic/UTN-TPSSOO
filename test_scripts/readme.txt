@@ -4,3 +4,7 @@ Para ejecutar scripts:
        chmod +x nombre_del_script.sh
 -Correr el script:
 	./nombre_del_script.sh
+Si algún script queda tildado, cerrar la consola y tirar:
+   pkill master 2>dev/null
+   pkill worker 2>dev/null
+   pkill storage 2>dev/null
