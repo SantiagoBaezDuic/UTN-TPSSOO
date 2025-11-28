@@ -55,7 +55,7 @@ int main(int argc, char* argv[]) {
         return 1;
     } 
 
-    log_info(logger, "conexion al master exitosa. IP: %s, Puerto: %s", ip_master, puerto_master);
+    log_info(logger, "## Conexión al Master exitosa. IP: %s, Puerto: %s", ip_master, puerto_master);
     
     // Enviar handshake
     int bytes = send(conexion, &handshake, sizeof(int), 0);
@@ -78,7 +78,7 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    log_info(logger, "solicitud de ejecucion de query. %s, prioridad: %s", archivo_query, prioridad);
+    log_info(logger, "## Solicitud de ejecución de Query: %s, prioridad: %s", archivo_query, prioridad);
 
     // Esperar respuesta del master
     
@@ -86,14 +86,14 @@ int main(int argc, char* argv[]) {
     int cod_op = recibir_operacion(conexion);
     
     if (cod_op == -1) {
-        log_error(logger, "se ha desconectado el master");
+        log_error(logger, "## Query Finalizada - DESCONEXION");
         close(conexion);
         config_destroy(config);
         log_destroy(logger);
         return 1;
     }
     
-    log_info(logger, "Codigo de operacion recibido: %d", cod_op);
+    log_debug(logger, "Codigo de operacion recibido: %d", cod_op);
     
     // 2. Recibir código TAREA
     int cod_tarea = recibir_operacion(conexion);
@@ -121,7 +121,7 @@ int main(int argc, char* argv[]) {
     if (cod_op == PAQUETE) {
         log_info(logger, "## Query Finalizada - EXITO");
     } else if (cod_op == MENSAJE) {
-        log_error(logger, "## Query Finalizada - ERROR");
+        log_info(logger, "## Query Finalizada - ERROR");
     } else {
         log_warning(logger, "Codigo de operacion inesperado: %d", cod_op);
     }
