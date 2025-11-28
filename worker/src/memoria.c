@@ -45,8 +45,15 @@ void liberar_marco(t_memoria* mem, int marco)
 
 void destruir_memoria(t_memoria* mem)
 {
-    free(mem->bitmap->bitarray);  
-    bitarray_destroy(mem->bitmap);
-    free(mem->espacio_usuario);   
-    free(mem);                    
+    if (!mem) return;
+    if (mem->bitmap) {
+        if (mem->bitmap->bitarray) {
+            free(mem->bitmap->bitarray);
+        }
+        bitarray_destroy(mem->bitmap);
+    }
+    if (mem->espacio_usuario) {
+        free(mem->espacio_usuario);
+    }
+    free(mem);
 }

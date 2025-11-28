@@ -23,7 +23,8 @@ typedef struct {
     bool ejecutando;
     bool end_success;
     bool end_error;
-    bool master_desconectado;  // ✅ Para señalizar al main loop que Master cayó
+    bool master_desconectado;   // ✅ Para señalizar al main loop que Master cayó
+    bool storage_desconectado;  // ✅ Para señalizar al main loop que Storage cayó
     int program_counter;
     t_tarea *tarea_actual;
     int conexion_master;
