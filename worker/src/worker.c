@@ -160,7 +160,8 @@ int main(int argc, char *argv[])
 
         if (cod_op == -1)
         {
-            log_error(worker_logger, "Conexión con master cerrada");
+            log_info(worker_logger, "Conexión con Master cerrada. Apagando Worker...");
+            conexion_master = -1; // Marcar como inválida
             break;
         }
 
@@ -234,11 +235,18 @@ int main(int argc, char *argv[])
             // Primero asegurar que ejecutando=false para que el hilo salga del loop
             pthread_mutex_lock(&contexto_global->mutex);
             contexto_global->ejecutando = false;
+            bool master_caido = contexto_global->master_desconectado;
             pthread_mutex_unlock(&contexto_global->mutex);
             
             // Ahora esperar a que el hilo de escucha termine naturalmente (timeout de 1s en select)
             pthread_join(thread_escucha, NULL);
             log_debug(worker_logger, "Hilo de escucha terminado para tarea ID: %d", tarea_id);
+
+            // ✅ Si Master se desconectó durante la ejecución, terminar el Worker
+            if (master_caido) {
+                conexion_master = -1;  // Marcar como inválida
+                goto cleanup;
+            }
 
             // ✅ NO liberar la tarea aquí - ya la liberó el hilo_ejecutor con liberar_tarea(tarea)
             // Evita el "double free or corruption" que ocurría al finalizar la segunda query
@@ -264,8 +272,15 @@ cleanup:
     
     destruir_reemplazo();
     destruir_tablas_paginas();
-    liberar_conexion(conexion_master);
-    liberar_conexion(conexion_storage);
+    
+    // Solo liberar conexiones válidas
+    if (conexion_master >= 0) {
+        liberar_conexion(conexion_master);
+    }
+    if (conexion_storage >= 0) {
+        liberar_conexion(conexion_storage);
+    }
+    
     log_destroy(worker_logger);
     config_destroy(worker_config);
 
@@ -1058,6 +1073,7 @@ void inicializar_contexto(int conexion_master, int conexion_storage)
     contexto_global->ejecutando = false;
     contexto_global->end_success = false;
     contexto_global->end_error = false;
+    contexto_global->master_desconectado = false;
     contexto_global->program_counter = 0;
     contexto_global->tarea_actual = NULL;
     contexto_global->conexion_master = conexion_master;
@@ -1245,7 +1261,21 @@ void *hilo_escucha_master(void *arg)
             return NULL;  // ✅ Terminar el hilo después de desalojar
 
         case -1:
-            log_error(worker_logger, "Conexión con Master cerrada en hilo de escucha");
+            log_info(worker_logger, "Conexión con Master cerrada. Apagando Worker...");
+            
+            // ✅ Señalizar al hilo ejecutor que debe parar
+            pthread_mutex_lock(&contexto_global->mutex);
+            contexto_global->ejecutando = false;
+            contexto_global->master_desconectado = true;
+            pthread_t ejecutor_master_caido = contexto_global->thread_ejecutor;
+            pthread_mutex_unlock(&contexto_global->mutex);
+            
+            // ✅ Cancelar el hilo ejecutor
+            if (ejecutor_master_caido != 0) {
+                pthread_cancel(ejecutor_master_caido);
+                log_debug(worker_logger, "🔴 Hilo ejecutor cancelado por caída de Master");
+            }
+            
             return NULL;
 
         default:
@@ -1457,12 +1487,20 @@ finalizar_ejecucion:
     pthread_mutex_lock(&contexto_global->mutex);
     bool finalizado_ok = contexto_global->end_success;
     bool finalizado_error = contexto_global->end_error;
-    bool fue_desalojado = !finalizado_ok && !finalizado_error && !contexto_global->ejecutando;
+    bool master_caido = contexto_global->master_desconectado;
+    bool fue_desalojado = !finalizado_ok && !finalizado_error && !contexto_global->ejecutando && !master_caido;
     
     // ✅ IMPORTANTE: Marcar ejecutando = false ANTES de enviar el resultado
     // Esto hace que el hilo de escucha termine antes de que el Master envíe la siguiente tarea
     contexto_global->ejecutando = false;
     pthread_mutex_unlock(&contexto_global->mutex);
+    
+    // ✅ Si Master cayó, no intentar enviar nada, solo limpiar y salir
+    if (master_caido) {
+        log_debug(worker_logger, "Master desconectado, saliendo sin enviar resultado");
+        liberar_tarea(tarea);
+        return NULL;
+    }
     
     log_debug(worker_logger, "❌ Contexto: ejecutando = FALSE (ok=%d, error=%d, desalojado=%d)",
              finalizado_ok, finalizado_error, fue_desalojado);
@@ -1484,13 +1522,25 @@ finalizar_ejecucion:
         }
         else
         {
-            log_error(worker_logger, "❌ Error al enviar resultado exitoso");
+            // ✅ Master se desconectó mientras ejecutábamos
+            log_info(worker_logger, "Conexión con Master cerrada. Apagando Worker...");
+            pthread_mutex_lock(&contexto_global->mutex);
+            contexto_global->master_desconectado = true;
+            pthread_mutex_unlock(&contexto_global->mutex);
         }
     }
     else if (finalizado_error)
     {
         log_error(worker_logger, "Tarea ID %d terminó con error", tarea->Id);
-        enviar_resultado_tarea(contexto_global->conexion_master, tarea, false);
+        int resultado = enviar_resultado_tarea(contexto_global->conexion_master, tarea, false);
+        if (resultado != 0)
+        {
+            // ✅ Master se desconectó mientras ejecutábamos
+            log_info(worker_logger, "Conexión con Master cerrada. Apagando Worker...");
+            pthread_mutex_lock(&contexto_global->mutex);
+            contexto_global->master_desconectado = true;
+            pthread_mutex_unlock(&contexto_global->mutex);
+        }
     }
     else if (fue_desalojado)
     {

@@ -1540,39 +1540,39 @@ int enviar_resultado_tarea(int socket_master, t_tarea *tarea, bool exito)
            cod_op, exito ? "PAQUETE" : "MENSAJE", socket_master);
 
     ret = send(socket_master, &cod_op, sizeof(int), 0);
-    CHECK_NEG1(ret, "send cod_op resultado_tarea");
+    if (ret == -1) return -1;
 
     int cod_tarea = TAREA;
     printf("[enviar_resultado_tarea] Enviando cod_tarea=TAREA\n");
 
     ret = send(socket_master, &cod_tarea, sizeof(int), 0);
-    CHECK_NEG1(ret, "send cod_tarea resultado_tarea");
+    if (ret == -1) return -1;
 
     printf("[enviar_resultado_tarea] Enviando prioridad=%d\n", tarea->prioridad);
     ret = send(socket_master, &(tarea->prioridad), sizeof(int), 0);
-    CHECK_NEG1(ret, "send prioridad resultado_tarea");
+    if (ret == -1) return -1;
 
     printf("[enviar_resultado_tarea] Enviando fd_socket=%d\n", tarea->fd_socket);
     ret = send(socket_master, &(tarea->fd_socket), sizeof(int), 0);
-    CHECK_NEG1(ret, "send fd_socket resultado_tarea");
+    if (ret == -1) return -1;
 
     printf("[enviar_resultado_tarea] Enviando Id=%d\n", tarea->Id);
     ret = send(socket_master, &(tarea->Id), sizeof(int), 0);
-    CHECK_NEG1(ret, "send Id resultado_tarea");
+    if (ret == -1) return -1;
 
     printf("[enviar_resultado_tarea] Enviando PC=%d\n", tarea->PC);
     ret = send(socket_master, &(tarea->PC), sizeof(int), 0);
-    CHECK_NEG1(ret, "send PC resultado_tarea");
+    if (ret == -1) return -1;
 
     int len = strlen(tarea->file_path) + 1;
 
     printf("[enviar_resultado_tarea] Enviando len=%d\n", len);
     ret = send(socket_master, &len, sizeof(int), 0);
-    CHECK_NEG1(ret, "send len resultado_tarea");
+    if (ret == -1) return -1;
 
     printf("[enviar_resultado_tarea] Enviando file_path='%s'\n", tarea->file_path);
     ret = send(socket_master, tarea->file_path, len, 0);
-    CHECK_NEG1(ret, "send file_path resultado_tarea");
+    if (ret == -1) return -1;
 
     printf("[enviar_resultado_tarea] ✅ Resultado enviado OK\n");
 
