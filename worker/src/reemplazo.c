@@ -182,6 +182,10 @@ int flush_pagina_a_storage(entrada_pagina_t* pagina, int conexion_storage) {
         return -1;
     }
     
+    // ✅ Enviar query_id primero
+    int query_id = obtener_query_id();
+    send(conexion_storage, &query_id, sizeof(int), 0);
+    
     // Enviar nombre_archivo (File:Tag)
     int len_nombre = strlen(pagina->nombre_archivo) + 1;
     send(conexion_storage, &len_nombre, sizeof(int), 0);
@@ -191,7 +195,6 @@ int flush_pagina_a_storage(entrada_pagina_t* pagina, int conexion_storage) {
     send(conexion_storage, &(pagina->numero_pagina), sizeof(int), 0);
     
     // Enviar contenido del marco
-    extern t_memoria* memoria_worker;  // Ya está declarada en worker.c
     void* contenido = memoria_worker->espacio_usuario + 
                      (pagina->marco * memoria_worker->tamanio_pagina);
     

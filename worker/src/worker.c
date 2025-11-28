@@ -76,7 +76,8 @@ void logear_config()
     log_info(worker_logger, "LOG_LEVEL: %s", log_level);
 };
 
-static int obtener_query_id() {
+// ✅ Función global para obtener query_id (usada también en reemplazo.c)
+int obtener_query_id(void) {
     pthread_mutex_lock(&contexto_global->mutex);
     int query_id = contexto_global->tarea_actual ? contexto_global->tarea_actual->Id : -1;
     pthread_mutex_unlock(&contexto_global->mutex);
@@ -294,9 +295,11 @@ int handle_create(char **tokens, int conexion_storage, t_log *worker_logger) {
     }
 
     char *full_tag = tokens[1];
+    int query_id = obtener_query_id();
 
     t_paquete *paquete = crear_paquete();
     paquete->codigo_operacion = CREATE; 
+    agregar_a_paquete(paquete, &query_id, sizeof(int));  // ✅ Enviar query_id primero
     agregar_a_paquete(paquete, full_tag, strlen(full_tag) + 1);
     enviar_paquete(paquete, conexion_storage);
     eliminar_paquete(paquete);
@@ -312,9 +315,6 @@ int handle_create(char **tokens, int conexion_storage, t_log *worker_logger) {
         return -1;
     }
 
-    pthread_mutex_lock(&contexto_global->mutex);
-    int query_id = contexto_global->tarea_actual->Id;
-    pthread_mutex_unlock(&contexto_global->mutex);
     log_info(worker_logger, "## Query %d: - Instrucción realizada: CREATE", query_id);
 
     return 0;
@@ -336,9 +336,11 @@ int handle_truncate(char **tokens, int conexion_storage, t_log *worker_logger) {
     char *file_tag = tokens[1];
     char *size_str = tokens[2];
     int size = atoi(size_str);
+    int query_id = obtener_query_id();
 
     t_paquete *paquete = crear_paquete();
     paquete->codigo_operacion = TRUNCATE;
+    agregar_a_paquete(paquete, &query_id, sizeof(int));  // ✅ Enviar query_id primero
     agregar_a_paquete(paquete, file_tag, strlen(file_tag) + 1);
     agregar_a_paquete(paquete, &size, sizeof(int));
     enviar_paquete(paquete, conexion_storage);
@@ -357,9 +359,6 @@ int handle_truncate(char **tokens, int conexion_storage, t_log *worker_logger) {
         return -1;
     }
 
-    pthread_mutex_lock(&contexto_global->mutex);
-    int query_id = contexto_global->tarea_actual->Id;
-    pthread_mutex_unlock(&contexto_global->mutex);
     log_info(worker_logger, "## Query %d: - Instrucción realizada: TRUNCATE", query_id);
 
     string_array_destroy(parts);
@@ -528,10 +527,21 @@ int handle_write(char **tokens, int conexion_storage, t_log *worker_logger) {
                 int cod_op = READ;
                 send(conexion_storage, &cod_op, sizeof(int), 0);
                 
+                // ✅ Enviar query_id primero
+                send(conexion_storage, &query_id, sizeof(int), 0);
+                
                 int len_file = strlen(file_tag) + 1;
                 send(conexion_storage, &len_file, sizeof(int), 0);
                 send(conexion_storage, file_tag, len_file, 0);
                 send(conexion_storage, &numero_pagina, sizeof(int), 0);
+                
+                // Recibir código de resultado primero
+                int resultado;
+                recv(conexion_storage, &resultado, sizeof(int), MSG_WAITALL);
+                
+                if (resultado != 0) {
+                    log_error(worker_logger, "WRITE: Error del Storage al leer página %d", numero_pagina);
+                }
                 
                 // Recibir contenido
                 recv(conexion_storage, direccion_marco, tamanio_pagina, MSG_WAITALL);
@@ -658,6 +668,10 @@ int handle_read(char **tokens, int conexion_storage, t_log *worker_logger) {
             int cod_op = READ;
             send(conexion_storage, &cod_op, sizeof(int), 0);
             
+            // ✅ Enviar query_id primero
+            int query_id = obtener_query_id();
+            send(conexion_storage, &query_id, sizeof(int), 0);
+            
             int len_file = strlen(file_tag) + 1;
             send(conexion_storage, &len_file, sizeof(int), 0);
             send(conexion_storage, file_tag, len_file, 0);
@@ -743,8 +757,11 @@ int handle_tag(char **tokens, int conexion_storage, t_log *worker_logger) {
         return -1;
     }
 
+    int query_id = obtener_query_id();
+    
     t_paquete *paquete = crear_paquete();
-    paquete->codigo_operacion = TAG;  
+    paquete->codigo_operacion = TAG;
+    agregar_a_paquete(paquete, &query_id, sizeof(int));  // ✅ Enviar query_id primero
     agregar_a_paquete(paquete, tokens[1], strlen(tokens[1]) + 1); // origen
     agregar_a_paquete(paquete, tokens[2], strlen(tokens[2]) + 1); // destino
     enviar_paquete(paquete, conexion_storage);
@@ -805,9 +822,6 @@ int handle_tag(char **tokens, int conexion_storage, t_log *worker_logger) {
         list_destroy(paginas_a_invalidar);  // Solo destruye la lista, no los elementos
     }
 
-    pthread_mutex_lock(&contexto_global->mutex);
-    int query_id = contexto_global->tarea_actual->Id;
-    pthread_mutex_unlock(&contexto_global->mutex);
     log_info(worker_logger, "## Query %d: - Instrucción realizada: TAG", query_id);
 
     string_array_destroy(origen_parts);
@@ -822,6 +836,7 @@ int handle_commit(char **tokens, int conexion_storage, t_log *worker_logger) {
     }
     
     char* file_tag = tokens[1];
+    int query_id = obtener_query_id();
     
     // ✅ FLUSH implícito antes del COMMIT
     if (flush_file_tag(file_tag, conexion_storage, worker_logger) != 0) {
@@ -832,6 +847,7 @@ int handle_commit(char **tokens, int conexion_storage, t_log *worker_logger) {
     // ✅ Enviar COMMIT al Storage
     t_paquete *paquete = crear_paquete();
     paquete->codigo_operacion = COMMIT;
+    agregar_a_paquete(paquete, &query_id, sizeof(int));  // ✅ Enviar query_id primero
     agregar_a_paquete(paquete, file_tag, strlen(file_tag) + 1);
     enviar_paquete(paquete, conexion_storage);
     eliminar_paquete(paquete);
@@ -846,10 +862,6 @@ int handle_commit(char **tokens, int conexion_storage, t_log *worker_logger) {
         log_error(worker_logger, "COMMIT: Error en Storage (respuesta: %d)", respuesta);
         return -1;
     }
-    
-    pthread_mutex_lock(&contexto_global->mutex);
-    int query_id = contexto_global->tarea_actual->Id;
-    pthread_mutex_unlock(&contexto_global->mutex);
     
     log_info(worker_logger, "## Query %d: - Instrucción realizada: COMMIT %s", 
              query_id, file_tag);
@@ -887,9 +899,11 @@ int handle_delete(char **tokens, int conexion_storage, t_log *worker_logger)
     }
 
     char *full_tag = tokens[1];
+    int query_id = obtener_query_id();
 
     t_paquete *paquete = crear_paquete();
     paquete->codigo_operacion = DELETE;
+    agregar_a_paquete(paquete, &query_id, sizeof(int));  // ✅ Enviar query_id primero
     agregar_a_paquete(paquete, full_tag, strlen(full_tag) + 1);
     enviar_paquete(paquete, conexion_storage);
     eliminar_paquete(paquete);
@@ -908,9 +922,6 @@ int handle_delete(char **tokens, int conexion_storage, t_log *worker_logger)
     // Eliminar la tabla de páginas del archivo borrado
     eliminar_tabla_archivo(full_tag);
 
-    pthread_mutex_lock(&contexto_global->mutex);
-    int query_id = contexto_global->tarea_actual->Id;
-    pthread_mutex_unlock(&contexto_global->mutex);
     log_info(worker_logger, "## Query %d: - Instrucción realizada: DELETE", query_id);
 
     return 0;

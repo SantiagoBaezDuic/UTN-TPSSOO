@@ -38,6 +38,7 @@ void solicitar_desalojo(void);
 void enviar_respuesta_desalojo(void);
 void *hilo_escucha_master(void *arg);
 void *hilo_ejecutor(void *arg);
+int obtener_query_id(void);  // ✅ Para usar en reemplazo.c
 
 int handle_create(char **tokens, int conexion_storage, t_log *worker_logger);
 int handle_truncate(char **tokens, int conexion_storage, t_log *worker_logger);

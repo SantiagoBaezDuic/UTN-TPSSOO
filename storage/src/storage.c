@@ -8,6 +8,7 @@
 #include <sys/stat.h>
 #include <commons/bitarray.h>
 #include <sys/mman.h>
+#include <signal.h>
 #include <strings.h>
 #include <dirent.h>
 #include <stdbool.h>
@@ -47,6 +48,11 @@ int bitmap_fd = -1;
 int codigo = 200;
 int codigo_success = 0;     // ✅ Cambiar a 0 para que Worker lo interprete como éxito
 int codigo_error = 500;
+
+// ✅ Contador de workers conectados
+int cantidad_workers_conectados = 0;
+int worker_id_counter = 0;
+pthread_mutex_t mutex_workers_storage = PTHREAD_MUTEX_INITIALIZER;
 
 
 void crear_superblock();
@@ -93,35 +99,35 @@ void leer_config()
 
 void logear_config()
 {
-    log_info(storage_logger, "PUERTO_ESCUCHA: %s", puerto_escucha);
-    log_info(storage_logger, "FRESH_START: %s", fresh_start);
-    log_info(storage_logger, "PUNTO_MONTAJE: %s", punto_montaje);
-    log_info(storage_logger, "RETARDO_OPERACION: %d", retardo_operacion);
-    log_info(storage_logger, "RETARDO_ACCESO_BLOQUE: %d", retardo_acceso_bloque);
-    log_info(storage_logger, "LOG_LEVEL: %s", log_level);
-    log_info(storage_logger, "TAMANIO_BLOQUE: %d", TAMANIO_BLOQUE);
-    log_info(storage_logger, "______________________________________");
+    log_debug(storage_logger, "PUERTO_ESCUCHA: %s", puerto_escucha);
+    log_debug(storage_logger, "FRESH_START: %s", fresh_start);
+    log_debug(storage_logger, "PUNTO_MONTAJE: %s", punto_montaje);
+    log_debug(storage_logger, "RETARDO_OPERACION: %d", retardo_operacion);
+    log_debug(storage_logger, "RETARDO_ACCESO_BLOQUE: %d", retardo_acceso_bloque);
+    log_debug(storage_logger, "LOG_LEVEL: %s", log_level);
+    log_debug(storage_logger, "TAMANIO_BLOQUE: %d", TAMANIO_BLOQUE);
+    log_debug(storage_logger, "______________________________________");
 };
 
 void iniciar_directorios_archivos()
 {
     mkdir(punto_montaje, 0777);
     if (strcasecmp(fresh_start, "TRUE") == 0){
-        log_info(storage_logger, "Inicializando FileSystem desde cero");
+        log_debug(storage_logger, "Inicializando FileSystem desde cero");
         //Elimino fs anterior
         char cmd[600];
         snprintf(cmd, sizeof(cmd), "rm -rf %s/*", punto_montaje);
         system(cmd);
-        log_info(storage_logger, "fs anterior eliminado");
+        log_debug(storage_logger, "fs anterior eliminado");
 
         crear_superblock();
         crear_bitmap();
         crear_blocks_hash_index();
         crear_physical_blocks();
         crear_dir_files();
-        log_info(storage_logger, "Storage inicializado");
+        log_debug(storage_logger, "Storage inicializado");
     }else{
-        log_info(storage_logger, "Levantando FileSystem existente");
+        log_debug(storage_logger, "Levantando FileSystem existente");
         leer_superblock();
         cargar_bitmap_existente();
     }
@@ -146,14 +152,14 @@ void crear_superblock(){
     }
     fsync(superblock_file);
     close(superblock_file);
-    log_info(storage_logger, "Archivo superblock creado");
+    log_debug(storage_logger, "Archivo superblock creado");
 };
 
 int leer_superblock() {
     char path_archivo[256];
     snprintf(path_archivo, sizeof(path_archivo), "%s/superblock.config", punto_montaje);
 
-    log_info(storage_logger, "Intentando leer superblock desde: %s", path_archivo);
+    log_debug(storage_logger, "Intentando leer superblock desde: %s", path_archivo);
     
     t_config* config = config_create(path_archivo);
     if (!config) {
@@ -163,7 +169,7 @@ int leer_superblock() {
 
     FS_SIZE = config_get_int_value(config, "FS_SIZE");
     TAMANIO_BLOQUE = config_get_int_value(config, "BLOCK_SIZE");
-    log_info(storage_logger, "Superblock leído: FS_SIZE=%d, BLOCK_SIZE=%d", FS_SIZE, TAMANIO_BLOQUE);
+    log_debug(storage_logger, "Superblock leído: FS_SIZE=%d, BLOCK_SIZE=%d", FS_SIZE, TAMANIO_BLOQUE);
     config_destroy(config);
     return 0;
 }
@@ -173,7 +179,7 @@ void cargar_bitmap_existente() {
     char path_archivo[256];
     snprintf(path_archivo, sizeof(path_archivo), "%s/bitmap.bin", punto_montaje);
 
-    log_info(storage_logger, "Cargando bitmap existente. FS_SIZE=%d, TAMANIO_BLOQUE=%d", FS_SIZE, TAMANIO_BLOQUE);
+    log_debug(storage_logger, "Cargando bitmap existente. FS_SIZE=%d, TAMANIO_BLOQUE=%d", FS_SIZE, TAMANIO_BLOQUE);
     
     if (FS_SIZE <= 0 || TAMANIO_BLOQUE <= 0) {
         log_error(storage_logger, "ERROR: FS_SIZE o TAMANIO_BLOQUE no inicializados!");
@@ -183,7 +189,7 @@ void cargar_bitmap_existente() {
     int cantidad_bloques = FS_SIZE / TAMANIO_BLOQUE;
     bitmap_bytes = (cantidad_bloques + 7) / 8;
     
-    log_info(storage_logger, "Bitmap: cantidad_bloques=%d, bitmap_bytes=%zu", cantidad_bloques, bitmap_bytes);
+    log_debug(storage_logger, "Bitmap: cantidad_bloques=%d, bitmap_bytes=%zu", cantidad_bloques, bitmap_bytes);
 
     int bitmap_file = open(path_archivo, O_RDWR);
     if (bitmap_file == -1) {
@@ -211,7 +217,7 @@ void cargar_bitmap_existente() {
         }
     }
 
-    log_info(storage_logger, "Bitmap cargado: %d bloques totales, %d ocupados, %d libres", 
+    log_debug(storage_logger, "Bitmap cargado: %d bloques totales, %d ocupados, %d libres", 
              cantidad_bloques, bloques_ocupados, cantidad_bloques - bloques_ocupados);
 }
 
@@ -256,7 +262,7 @@ t_bitarray* crear_bitmap(){
     bitarray_set_bit(bitmap, 0);
     msync(bitmap_mmap_ptr, bitmap_bytes, MS_ASYNC);
 
-    log_info(storage_logger, "Bitmap creado con %d bloques (%zu bytes)", cantidad_bloques, bitmap_bytes);
+    log_debug(storage_logger, "Bitmap creado con %d bloques (%zu bytes)", cantidad_bloques, bitmap_bytes);
 
     return bitmap;
 };
@@ -274,7 +280,7 @@ void crear_blocks_hash_index(){
     fsync(block_hash_index_file);
     close(block_hash_index_file);
 
-    log_info(storage_logger, "block_hash_index_file creado");
+    log_debug(storage_logger, "block_hash_index_file creado");
 }
 
 void crear_physical_blocks(){
@@ -304,7 +310,7 @@ void crear_physical_blocks(){
     }
 
     free(buffer);
-    log_info(storage_logger, "physical_blocks creado");
+    log_debug(storage_logger, "physical_blocks creado");
     
 }
 
@@ -358,7 +364,7 @@ void crear_dir_files(){
     if (link(path_block0, path_logical0) != 0) {
         log_error(storage_logger, "Error creando hard link a block0000.dat");
     } else {
-        log_info(storage_logger, "Hard link creado: %s → %s", path_logical0, path_block0);
+        log_debug(storage_logger, "Hard link creado: %s → %s", path_logical0, path_block0);
     }
 }
 
@@ -383,7 +389,7 @@ void crear_dir_files(){
     //}
     //nombre_archivo[nombre_len] = '\0';
 
-    log_info(storage_logger, "CREATE solicitado para el archivo: %s", nombre);
+    log_debug(storage_logger, "CREATE solicitado para el archivo: %s", nombre);
 
     crear_file(nombre, tag);
 
@@ -401,9 +407,9 @@ void *atender_create(void *arg)
     int fd_cliente = data->socket_cliente;
     t_log *logger = data->logger;
 
-    log_info(logger, "CREATE recibido - parseando paquete");
+    log_debug(logger, "CREATE recibido - parseando paquete");
 
-    // El Worker envió: [codigo_op ya leído][buffer_size][len][string]
+    // El Worker envió: [codigo_op ya leído][buffer_size][query_id][len][string]
     // Leer buffer_size
     int buffer_size;
     if (recv(fd_cliente, &buffer_size, sizeof(int), MSG_WAITALL) <= 0) {
@@ -413,7 +419,7 @@ void *atender_create(void *arg)
         return NULL;
     }
 
-    log_info(logger, "CREATE: buffer_size = %d", buffer_size);
+    log_debug(logger, "CREATE: buffer_size = %d", buffer_size);
 
     // Leer el buffer completo
     void* buffer = malloc(buffer_size);
@@ -425,8 +431,19 @@ void *atender_create(void *arg)
         return NULL;
     }
 
-    // Parsear: [len][file_tag_completo] ej: "MATERIAS:BASE"
+    // Parsear: [len_qid][query_id][len_file_tag][file_tag]
     int desplazamiento = 0;
+    
+    // ✅ Leer query_id primero
+    int len_qid;
+    memcpy(&len_qid, buffer + desplazamiento, sizeof(int));
+    desplazamiento += sizeof(int);
+    
+    int query_id;
+    memcpy(&query_id, buffer + desplazamiento, sizeof(int));
+    desplazamiento += sizeof(int);
+    
+    // Leer file_tag
     int len_file_tag;
     memcpy(&len_file_tag, buffer + desplazamiento, sizeof(int));
     desplazamiento += sizeof(int);
@@ -435,7 +452,7 @@ void *atender_create(void *arg)
     memcpy(file_tag, buffer + desplazamiento, len_file_tag);
     file_tag[len_file_tag] = '\0';
 
-    log_info(logger, "CREATE: file_tag recibido = '%s'", file_tag);
+    log_debug(logger, "CREATE: query_id=%d, file_tag='%s'", query_id, file_tag);
 
     // Separar file:tag usando split
     char **parts = string_split(file_tag, ":");
@@ -451,7 +468,7 @@ void *atender_create(void *arg)
     char* nombre = parts[0];
     char* tag = parts[1];
 
-    log_info(logger, "CREATE solicitado para el archivo: %s, tag: %s", nombre, tag);
+    log_debug(logger, "CREATE solicitado para el archivo: %s, tag: %s", nombre, tag);
 
     int resultado = crear_file(nombre, tag);
 
@@ -461,7 +478,8 @@ void *atender_create(void *arg)
         log_error(logger, "CREATE fallido: %s:%s ya existe", nombre, tag);
     } else if (resultado == 0) {
         send(fd_cliente, &codigo_success, sizeof(int), 0);
-        log_info(logger, "CREATE completado: %s:%s", nombre, tag);
+        // ✅ Log obligatorio: File Creado
+        log_info(logger, "## %d - File Creado %s:%s", query_id, nombre, tag);
     } else {
         send(fd_cliente, &codigo_error, sizeof(int), 0);
         log_error(logger, "CREATE fallido: error interno");
@@ -481,7 +499,7 @@ int crear_file(const char *nombre_archivo, const char* tag_inicial)
         return -1;
     }
 
-    log_info(storage_logger, "DEBUG: punto_montaje = %s", punto_montaje);
+    log_debug(storage_logger, "DEBUG: punto_montaje = %s", punto_montaje);
 
     char dir_file[512];
     snprintf(dir_file, sizeof(dir_file), "%s/files/%s", punto_montaje, nombre_archivo);
@@ -526,7 +544,7 @@ int crear_file(const char *nombre_archivo, const char* tag_inicial)
     fsync(fd);
     close(fd);
 
-    log_info(storage_logger, "Archivo %s/%s creado correctamente", nombre_archivo, tag_inicial);
+    log_debug(storage_logger, "Archivo %s/%s creado correctamente", nombre_archivo, tag_inicial);
     return 0; // Éxito
 }
 
@@ -536,7 +554,7 @@ void *atender_truncate(void *arg)
     int fd_cliente = data->socket_cliente;
     t_log *logger = data->logger;
 
-    log_info(logger, "TRUNCATE recibido - parseando paquete");
+    log_debug(logger, "TRUNCATE recibido - parseando paquete");
 
     // Recibir tamaño del buffer
     int buffer_size;
@@ -546,7 +564,7 @@ void *atender_truncate(void *arg)
         return NULL;
     }
 
-    log_info(logger, "TRUNCATE: buffer_size = %d", buffer_size);
+    log_debug(logger, "TRUNCATE: buffer_size = %d", buffer_size);
 
     // Recibir buffer completo
     void* buffer = malloc(buffer_size);
@@ -557,8 +575,17 @@ void *atender_truncate(void *arg)
         return NULL;
     }
 
-    // Parsear buffer: [len1][file_tag][len2][size]
+    // Parsear buffer: [len_qid][query_id][len_file_tag][file_tag][len_size][size]
     int desplazamiento = 0;
+
+    // ✅ 0. Leer query_id primero
+    int len_qid;
+    memcpy(&len_qid, buffer + desplazamiento, sizeof(int));
+    desplazamiento += sizeof(int);
+    
+    int query_id;
+    memcpy(&query_id, buffer + desplazamiento, sizeof(int));
+    desplazamiento += sizeof(int);
 
     // 1. Leer file_tag
     int len_file_tag;
@@ -569,7 +596,7 @@ void *atender_truncate(void *arg)
     memcpy(file_tag, buffer + desplazamiento, len_file_tag);
     desplazamiento += len_file_tag;
 
-    log_info(logger, "TRUNCATE: file_tag recibido = '%s'", file_tag);
+    log_debug(logger, "TRUNCATE: query_id=%d, file_tag='%s'", query_id, file_tag);
 
     // 2. Leer size
     int len_size;
@@ -594,13 +621,13 @@ void *atender_truncate(void *arg)
     char* nombre_archivo = parts[0];
     char* tag = parts[1];
 
-    log_info(logger, "TRUNCATE solicitado para %s:%s con nuevo tamaño %d", nombre_archivo, tag, nuevo_tamano);
+    log_debug(logger, "TRUNCATE solicitado para %s:%s con nuevo tamaño %d", nombre_archivo, tag, nuevo_tamano);
     
     // Ruta al metadata del archivo
     char path_metadata[512];
     snprintf(path_metadata, sizeof(path_metadata),"%s/files/%s/%s/metadata.config",punto_montaje, nombre_archivo, tag);
 
-    log_info(logger, "DEBUG: nombre='%s' | tag='%s' | path='%s'",
+    log_debug(logger, "DEBUG: nombre='%s' | tag='%s' | path='%s'",
           nombre_archivo, tag, path_metadata);
 
     t_config *metadata = config_create(path_metadata);
@@ -617,7 +644,7 @@ void *atender_truncate(void *arg)
     while (bloques && bloques[bloques_actuales]) bloques_actuales++;
 
     int bloques_nuevos = (nuevo_tamano + TAMANIO_BLOQUE - 1) / TAMANIO_BLOQUE; //CAlculo cantidad de bloques
-    log_info(logger, "Bloques actuales: %d | Nuevos: %d", bloques_actuales, bloques_nuevos);
+    log_debug(logger, "Bloques actuales: %d | Nuevos: %d", bloques_actuales, bloques_nuevos);
 
     // Crear nuevos bloques lógicos si crece
     if (bloques_nuevos > bloques_actuales) {
@@ -629,14 +656,14 @@ void *atender_truncate(void *arg)
         struct stat st;
         if (stat(path_logical_dir, &st) != 0) {
             log_error(logger, "TRUNCATE: Directorio logical_blocks NO EXISTE: %s", path_logical_dir);
-            log_info(logger, "TRUNCATE: Intentando crear directorio: %s", path_logical_dir);
+            log_debug(logger, "TRUNCATE: Intentando crear directorio: %s", path_logical_dir);
             if (mkdir(path_logical_dir, 0755) != 0) {
                 log_error(logger, "TRUNCATE: No se pudo crear directorio: %s (errno=%d: %s)", 
                           path_logical_dir, errno, strerror(errno));
                 send(fd_cliente, &codigo_error, sizeof(int), 0);
                 goto finalizar;
             }
-            log_info(logger, "TRUNCATE: Directorio creado exitosamente: %s", path_logical_dir);
+            log_debug(logger, "TRUNCATE: Directorio creado exitosamente: %s", path_logical_dir);
         }
 
         for (int i = bloques_actuales; i < bloques_nuevos; i++) {
@@ -650,7 +677,7 @@ void *atender_truncate(void *arg)
             // ✅ VERIFICAR SI EL ARCHIVO YA EXISTE antes de crear el hard link
             if (access(path_logical, F_OK) == 0) {
                 // El bloque lógico ya existe, no hacer nada
-                log_info(logger, "TRUNCATE: Bloque lógico %d ya existe, saltando", i);
+                log_debug(logger, "TRUNCATE: Bloque lógico %d ya existe, saltando", i);
                 continue;
             }
             
@@ -662,14 +689,14 @@ void *atender_truncate(void *arg)
                 goto finalizar;
             }
 
-            log_info(logger, "TRUNCATE: Creando hard link %s -> %s", path_logical, path_block0);
+            log_debug(logger, "TRUNCATE: Creando hard link %s -> %s", path_logical, path_block0);
 
             if (link(path_block0, path_logical) == 0) {
-                log_info(logger, "Hard link creado: %s -> block0000.dat", path_logical);
+                log_debug(logger, "Hard link creado: %s -> block0000.dat", path_logical);
             } else {
                 // ✅ Si falla por EEXIST, no es error crítico
                 if (errno == EEXIST) {
-                    log_info(logger, "TRUNCATE: Bloque lógico %d ya existía (EEXIST), continuando", i);
+                    log_debug(logger, "TRUNCATE: Bloque lógico %d ya existía (EEXIST)), continuando", i);
                     continue;
                 }
                 log_error(logger, "Error creando hard link para bloque lógico %d (errno=%d: %s)", 
@@ -690,7 +717,7 @@ void *atender_truncate(void *arg)
             punto_montaje, nombre_archivo, tag, i);
 
             unlink(path_logical);
-            log_info(logger, "Bloque lógico eliminado: %s", path_logical); 
+            log_debug(logger, "Bloque lógico eliminado: %s", path_logical); 
 
             // Verifico si el bloque físico sigue referenciado
             bool sigue_usado = false;
@@ -724,7 +751,8 @@ void *atender_truncate(void *arg)
             if (!sigue_usado && bloque_fisico != 0) {
                 bitarray_clean_bit(bitmap, bloque_fisico);
                 msync(bitmap_mmap_ptr, bitmap_bytes, MS_SYNC);
-                log_info(logger, "Bloque físico %d liberado en el bitmap", bloque_fisico);
+                // ✅ Log obligatorio: Bloque Físico Liberado
+                log_info(logger, "##%d - Bloque Físico Liberado - Número de Bloque: %d", query_id, bloque_fisico);
             }
         }
     }
@@ -741,6 +769,8 @@ void *atender_truncate(void *arg)
     }
 
     config_destroy(metadata);
+    // ✅ Log obligatorio: File Truncado
+    log_info(logger, "##%d - File Truncado %s:%s - Tamaño: %d", query_id, nombre_archivo, tag, nuevo_tamano);
     send(fd_cliente, &codigo_success, sizeof(int), 0);
 
 finalizar:
@@ -761,20 +791,47 @@ void *atender_write(void *arg)
 	int fd_cliente = data->socket_cliente;
 	t_log *logger = data->logger;
 
-    // Worker envía: [len_file][file_tag][nro_bloque][contenido(TAMANIO_BLOQUE)]
+    // Worker envía: [query_id][len_file][file_tag][nro_bloque][contenido(TAMANIO_BLOQUE)]
+    int query_id;
+    if (recv(fd_cliente, &query_id, sizeof(int), MSG_WAITALL) <= 0) {
+        log_debug(logger, "WRITE: Worker desconectado al recibir query_id");
+        free(data);
+        return NULL;
+    }
+
     int len_file_tag;
-    recv(fd_cliente, &len_file_tag, sizeof(int), MSG_WAITALL);
+    if (recv(fd_cliente, &len_file_tag, sizeof(int), MSG_WAITALL) <= 0) {
+        log_debug(logger, "WRITE: Worker desconectado al recibir len_file_tag");
+        free(data);
+        return NULL;
+    }
     
     char* file_tag = malloc(len_file_tag);
-    recv(fd_cliente, file_tag, len_file_tag, MSG_WAITALL);
+    if (recv(fd_cliente, file_tag, len_file_tag, MSG_WAITALL) <= 0) {
+        log_debug(logger, "WRITE: Worker desconectado al recibir file_tag");
+        free(file_tag);
+        free(data);
+        return NULL;
+    }
 
     int nro_bloque;
-    recv(fd_cliente, &nro_bloque, sizeof(int), MSG_WAITALL);
+    if (recv(fd_cliente, &nro_bloque, sizeof(int), MSG_WAITALL) <= 0) {
+        log_debug(logger, "WRITE: Worker desconectado al recibir nro_bloque");
+        free(file_tag);
+        free(data);
+        return NULL;
+    }
 
     char *contenido = malloc(TAMANIO_BLOQUE);
-    recv(fd_cliente, contenido, TAMANIO_BLOQUE, MSG_WAITALL);
+    if (recv(fd_cliente, contenido, TAMANIO_BLOQUE, MSG_WAITALL) <= 0) {
+        log_debug(logger, "WRITE: Worker desconectado al recibir contenido");
+        free(file_tag);
+        free(contenido);
+        free(data);
+        return NULL;
+    }
 
-    log_info(logger, "WRITE solicitado: %s - bloque lógico %d", file_tag, nro_bloque);
+    log_debug(logger, "WRITE solicitado: %s - bloque lógico %d", file_tag, nro_bloque);
 
     // Parsear file_tag en nombre:tag
     char **parts = string_split(file_tag, ":");
@@ -791,7 +848,7 @@ void *atender_write(void *arg)
     char* nombre = parts[0];
     char* tag = parts[1];
 
-    log_info(logger, "WRITE: %s:%s - bloque %d - tamaño %d bytes",
+    log_debug(logger, "WRITE: %s:%s - bloque %d - tamaño %d bytes",
              nombre, tag, nro_bloque, TAMANIO_BLOQUE);
 
     char path_metadata[512];
@@ -859,7 +916,8 @@ void *atender_write(void *arg)
                 bloque_destino = i;
                 bitarray_set_bit(bitmap, i);
                 msync(bitmap_mmap_ptr, bitmap_bytes, MS_SYNC);
-                log_info(logger, "##<QUERY_ID> - Bloque Físico Reservado - Número de Bloque: %d", i);
+                // ✅ Log obligatorio: Bloque Físico Reservado
+                log_info(logger, "##%d - Bloque Físico Reservado - Número de Bloque: %d", query_id, i);
                 break;
             }
         }
@@ -888,7 +946,8 @@ void *atender_write(void *arg)
 
         unlink(path_logical_block);
         link(path_block_nuevo, path_logical_block);
-        log_info(logger, "##<QUERY_ID> - %s:%s Se agregó el hard link del bloque lógico %d al bloque físico %d",nombre, tag, nro_bloque, bloque_destino);
+        // ✅ Log obligatorio: Hard Link Agregado
+        log_info(logger, "##%d - %s:%s Se agregó el hard link del bloque lógico %d al bloque físico %d", query_id, nombre, tag, nro_bloque, bloque_destino);
     }
 
     char path_final[512];
@@ -910,7 +969,8 @@ void *atender_write(void *arg)
 
     usleep(retardo_acceso_bloque * 1000);
 
-    log_info(logger, "##<QUERY_ID> - Bloque Lógico Escrito %s:%s - Número de Bloque: %d", nombre, tag, nro_bloque);
+    // ✅ Log obligatorio: Bloque Lógico Escrito
+    log_info(logger, "##%d - Bloque Lógico Escrito %s:%s - Número de Bloque: %d", query_id, nombre, tag, nro_bloque);
 
     if (bloque_destino != bloque_fisico) {
         bloques[nro_bloque] = NULL;
@@ -949,15 +1009,36 @@ void *atender_read(void *arg)
 	int fd_cliente = data->socket_cliente;
 	t_log *logger = data->logger;
 
-    // Worker envía: [len_file][file_tag][numero_pagina]
+    // Worker envía: [query_id][len_file][file_tag][numero_pagina]
+    int query_id;
+    if (recv(fd_cliente, &query_id, sizeof(int), MSG_WAITALL) <= 0) {
+        log_debug(logger, "READ: Worker desconectado al recibir query_id");
+        free(data);
+        return NULL;
+    }
+
     int len_file_tag;
-    recv(fd_cliente, &len_file_tag, sizeof(int), MSG_WAITALL);
+    if (recv(fd_cliente, &len_file_tag, sizeof(int), MSG_WAITALL) <= 0) {
+        log_debug(logger, "READ: Worker desconectado al recibir len_file_tag");
+        free(data);
+        return NULL;
+    }
     
     char* file_tag = malloc(len_file_tag);
-    recv(fd_cliente, file_tag, len_file_tag, MSG_WAITALL);
+    if (recv(fd_cliente, file_tag, len_file_tag, MSG_WAITALL) <= 0) {
+        log_debug(logger, "READ: Worker desconectado al recibir file_tag");
+        free(file_tag);
+        free(data);
+        return NULL;
+    }
 
     int nro_bloque;
-    recv(fd_cliente, &nro_bloque, sizeof(int), MSG_WAITALL);
+    if (recv(fd_cliente, &nro_bloque, sizeof(int), MSG_WAITALL) <= 0) {
+        log_debug(logger, "READ: Worker desconectado al recibir nro_bloque");
+        free(file_tag);
+        free(data);
+        return NULL;
+    }
 
     log_debug(logger, "READ solicitado: %s - bloque lógico %d", file_tag, nro_bloque);
 
@@ -1041,7 +1122,8 @@ void *atender_read(void *arg)
 
     usleep(retardo_acceso_bloque * 1000);
 
-    log_info(logger, "##<QUERY_ID> - Bloque Lógico Leído %s:%s - Número de Bloque: %d", nombre, tag, nro_bloque);
+    // ✅ Log obligatorio: Bloque Lógico Leído
+    log_info(logger, "##%d - Bloque Lógico Leído %s:%s - Número de Bloque: %d", query_id, nombre, tag, nro_bloque);
 
     // Enviar código de resultado (0 = OK) antes de los datos
     int resultado = 0;
@@ -1069,7 +1151,7 @@ void *atender_tag(void *arg)
 	int fd_cliente = data->socket_cliente;
 	t_log *logger = data->logger;
 
-    log_info(logger, "TAG recibido - parseando paquete");
+    log_debug(logger, "TAG recibido - parseando paquete");
 
     // Recibir tamaño del buffer
     int buffer_size;
@@ -1088,8 +1170,17 @@ void *atender_tag(void *arg)
         return NULL;
     }
 
-    // Parsear buffer: [len][origen][len][destino]
+    // Parsear buffer: [tam_query_id][query_id][tam_origen][origen][tam_destino][destino]
     int desplazamiento = 0;
+
+    // 0. Leer query_id (primero su tamaño, luego el valor)
+    int tam_query_id;
+    memcpy(&tam_query_id, buffer + desplazamiento, sizeof(int));
+    desplazamiento += sizeof(int);
+
+    int query_id;
+    memcpy(&query_id, buffer + desplazamiento, sizeof(int));
+    desplazamiento += sizeof(int);
 
     // 1. Leer origen (formato File:Tag)
     int len_origen;
@@ -1108,7 +1199,7 @@ void *atender_tag(void *arg)
     char* file_tag_destino = malloc(len_destino);
     memcpy(file_tag_destino, buffer + desplazamiento, len_destino);
 
-    log_info(logger, "TAG: origen='%s', destino='%s'", file_tag_origen, file_tag_destino);
+    log_debug(logger, "TAG: origen='%s', destino='%s'", file_tag_origen, file_tag_destino);
 
     // Parsear origen: nombre_archivo:tag_origen
     char **parts_origen = string_split(file_tag_origen, ":");
@@ -1141,7 +1232,7 @@ void *atender_tag(void *arg)
     char* tag_origen = parts_origen[1];
     char* tag_destino = parts_destino[1];
 
-    log_info(logger, "TAG solicitado para %s: %s -> %s", nombre_archivo, tag_origen, tag_destino);
+    log_debug(logger, "TAG solicitado para %s: %s -> %s", nombre_archivo, tag_origen, tag_destino);
 
     char path_org[512], path_dst[512];
     snprintf(path_org, sizeof(path_org), "%s/files/%s/%s", punto_montaje, nombre_archivo, tag_origen);
@@ -1157,7 +1248,7 @@ void *atender_tag(void *arg)
 
     mkdir(path_dst, 0755);
 
-    log_info(logger, "Copiando directorio %s -> %s", path_org, path_dst);
+    log_debug(logger, "Copiando directorio %s -> %s", path_org, path_dst);
     copiar_directorio(path_org, path_dst, logger);
 
     char path_meta[512];
@@ -1174,6 +1265,8 @@ void *atender_tag(void *arg)
         goto finalizar;
     }
 
+    // ✅ Log obligatorio: Tag creado
+    log_info(logger, "##%d - Tag creado %s:%s", query_id, nombre_archivo, tag_destino);
     send(fd_cliente, &codigo_success, sizeof(int), 0);
 finalizar:
     // Liberar memoria
@@ -1251,7 +1344,7 @@ void *atender_commit(void *arg)
     int fd_cliente = data->socket_cliente;
     t_log *logger = data->logger;
 
-    log_info(logger, "COMMIT recibido - parseando paquete");
+    log_debug(logger, "COMMIT recibido - parseando paquete");
 
     // Recibir tamaño del buffer
     int buffer_size;
@@ -1270,8 +1363,19 @@ void *atender_commit(void *arg)
         return NULL;
     }
 
-    // Parsear buffer: [len][file_tag]
+    // Parsear buffer: [tam_query_id][query_id][tam_file_tag][file_tag]
     int desplazamiento = 0;
+
+    // 0. Leer query_id (primero su tamaño, luego el valor)
+    int tam_query_id;
+    memcpy(&tam_query_id, buffer + desplazamiento, sizeof(int));
+    desplazamiento += sizeof(int);
+
+    int query_id;
+    memcpy(&query_id, buffer + desplazamiento, sizeof(int));
+    desplazamiento += sizeof(int);
+
+    // 1. Leer file_tag (primero su tamaño, luego el valor)
     int len_file_tag;
     memcpy(&len_file_tag, buffer + desplazamiento, sizeof(int));
     desplazamiento += sizeof(int);
@@ -1279,7 +1383,7 @@ void *atender_commit(void *arg)
     char* file_tag = malloc(len_file_tag);
     memcpy(file_tag, buffer + desplazamiento, len_file_tag);
 
-    log_info(logger, "COMMIT: file_tag='%s'", file_tag);
+    log_debug(logger, "COMMIT: file_tag='%s'", file_tag);
 
     // Parsear file_tag en nombre:tag
     char **parts = string_split(file_tag, ":");
@@ -1296,7 +1400,7 @@ void *atender_commit(void *arg)
     char* nombre = parts[0];
     char* tag = parts[1];
 
-    log_info(logger, "COMMIT solicitado para %s:%s", nombre, tag);
+    log_debug(logger, "COMMIT solicitado para %s:%s", nombre, tag);
 
     char path_metadata[512];
     snprintf(path_metadata, sizeof(path_metadata),
@@ -1311,7 +1415,7 @@ void *atender_commit(void *arg)
 
     char *estado = config_get_string_value(metadata, "ESTADO");
     if (estado && strcmp(estado, "COMMITED") == 0) {
-        log_info(logger, "Tag %s:%s ya se encuentra commitado", nombre, tag);
+        log_debug(logger, "Tag %s:%s ya se encuentra commitado", nombre, tag);
         send(fd_cliente, &codigo_success, sizeof(int), 0);
         config_destroy(metadata);
         goto finalizar;
@@ -1357,20 +1461,20 @@ void *atender_commit(void *arg)
     for (int i = 0; i < cant_bloques; i++) {
         int bloque_fisico = atoi(bloques[i]);
         
-        log_info(logger, "COMMIT: Procesando bloque %d/%d - bloque físico %d", i+1, cant_bloques, bloque_fisico);
+        log_debug(logger, "COMMIT: Procesando bloque %d/%d - bloque físico %d", i+1, cant_bloques, bloque_fisico);
 
         char path_block_actual[512];
         snprintf(path_block_actual, sizeof(path_block_actual),
                  "%s/physical_blocks/block%04d.dat", punto_montaje, bloque_fisico);
 
-        log_info(logger, "COMMIT: Calculando hash de %s", path_block_actual);
+        log_debug(logger, "COMMIT: Calculando hash de %s", path_block_actual);
         
         char hash[33];
         if (calcular_hash_archivo_md5(path_block_actual, hash) != 0) {
             log_error(logger, "Error calculando hash de %s", path_block_actual);
             continue;
         }
-        log_info(logger, "Bloque %d hash: %s", bloque_fisico, hash);
+        log_debug(logger, "Bloque %d hash: %s", bloque_fisico, hash);
 
         if (config_has_property(hash_index, hash)) {
             const char *valor = config_get_string_value(hash_index, hash);
@@ -1389,17 +1493,20 @@ void *atender_commit(void *arg)
                      "%s/%06d.dat", path_logical_dir, i);
 
             if (unlink(path_logical_i) == 0) {
-                log_info(logger, "##<QUERY_ID> - %s:%s Se eliminó el hard link del bloque lógico %d al bloque físico %d",
-                         nombre, tag, i, bloque_fisico);
+                // ✅ Log obligatorio: Hard Link Eliminado
+                log_info(logger, "##%d - %s:%s Se eliminó el hard link del bloque lógico %d al bloque físico %d",
+                         query_id, nombre, tag, i, bloque_fisico);
             } else {
                 log_error(logger, "unlink falló para %s", path_logical_i);
             }
 
             if (link(path_block_confirmado, path_logical_i) == 0) {
-                log_info(logger, "##<QUERY_ID> - %s:%s Se agregó el hard link del bloque lógico %d al bloque físico %d",
-                         nombre, tag, i, bloque_confirmado);
-                log_info(logger, "##<QUERY_ID> - %s:%s Bloque Lógico %d se reasigna de %d a %d",
-                         nombre, tag, i, bloque_fisico, bloque_confirmado);
+                // ✅ Log obligatorio: Hard Link Agregado
+                log_info(logger, "##%d - %s:%s Se agregó el hard link del bloque lógico %d al bloque físico %d",
+                         query_id, nombre, tag, i, bloque_confirmado);
+                // ✅ Log obligatorio: Deduplicación de Bloque
+                log_info(logger, "##%d - %s:%s Bloque Lógico %d se reasigna de %d a %d",
+                         query_id, nombre, tag, i, bloque_fisico, bloque_confirmado);
             } else {
                 log_error(logger, "link(%s -> %s) falló", path_block_confirmado, path_logical_i);
             }
@@ -1414,14 +1521,15 @@ void *atender_commit(void *arg)
                 if (st.st_nlink == 1 && bloque_fisico != 0) {
                     bitarray_clean_bit(bitmap, bloque_fisico);
                     msync(bitmap_mmap_ptr, bitmap_bytes, MS_SYNC);
-                    log_info(logger, "##<QUERY_ID> - Bloque Físico Liberado - Número de Bloque: %d", bloque_fisico);
+                    // ✅ Log obligatorio: Bloque Físico Liberado
+                    log_info(logger, "##%d - Bloque Físico Liberado - Número de Bloque: %d", query_id, bloque_fisico);
                 }
             }
         } else {
             char valor_bloque[16];
             snprintf(valor_bloque, sizeof(valor_bloque), "block%04d", bloque_fisico);
             config_set_value(hash_index, hash, valor_bloque);
-            log_info(logger, "Hash nuevo agregado al índice: %s=%s", hash, valor_bloque);
+            log_debug(logger, "Hash nuevo agregado al índice: %s=%s", hash, valor_bloque);
         }
     }
 
@@ -1437,7 +1545,8 @@ void *atender_commit(void *arg)
         }
         dprintf(fd, "]\n");
         close(fd);
-        log_info(logger, "##<QUERY_ID> - Commit de File:Tag %s:%s", nombre, tag);
+        // ✅ Log obligatorio: Commit de Tag
+        log_info(logger, "##%d - Commit de File:Tag %s:%s", query_id, nombre, tag);
     } else {
         log_error(logger, "No se pudo abrir metadata para escribir COMMITED");
     }
@@ -1483,7 +1592,7 @@ int calcular_hash_archivo_md5(const char *path, char *output_hash) {
         return -1;
     }
 
-    log_info(storage_logger, "calcular_hash: Leídos %zd bytes de %s", bytes_read, path);
+    log_debug(storage_logger, "calcular_hash: Leídos %zd bytes de %s", bytes_read, path);
 
     char *hash = crypto_md5(buffer, (size_t)bytes_read);
     free(buffer);
@@ -1509,7 +1618,7 @@ int calcular_hash_archivo_md5(const char *path, char *output_hash) {
     }
     output_hash[32] = '\0';
     
-    log_info(storage_logger, "calcular_hash: Hash MD5 calculado: %s", output_hash);
+    log_debug(storage_logger, "calcular_hash: Hash MD5 calculado: %s", output_hash);
     
     return 0;*/
 }
@@ -1564,7 +1673,7 @@ void *atender_delete(void *arg)
 	int fd_cliente = data->socket_cliente;
 	t_log *logger = data->logger;
 
-    log_info(logger, "DELETE recibido - parseando paquete");
+    log_debug(logger, "DELETE recibido - parseando paquete");
 
     // Recibir tamaño del buffer
     int buffer_size;
@@ -1588,8 +1697,19 @@ void *atender_delete(void *arg)
         return NULL;
     }
 
-    // Parsear buffer: [len][file_tag]
+    // Parsear buffer: [tam_query_id][query_id][tam_file_tag][file_tag]
     int desplazamiento = 0;
+
+    // 0. Leer query_id (primero su tamaño, luego el valor)
+    int tam_query_id;
+    memcpy(&tam_query_id, buffer + desplazamiento, sizeof(int));
+    desplazamiento += sizeof(int);
+
+    int query_id;
+    memcpy(&query_id, buffer + desplazamiento, sizeof(int));
+    desplazamiento += sizeof(int);
+
+    // 1. Leer file_tag (primero su tamaño, luego el valor)
     int len_file_tag;
     memcpy(&len_file_tag, buffer + desplazamiento, sizeof(int));
     desplazamiento += sizeof(int);
@@ -1597,7 +1717,7 @@ void *atender_delete(void *arg)
     char* file_tag = malloc(len_file_tag + 1); //aseguro desplazamiento
     memcpy(file_tag, buffer + desplazamiento, len_file_tag);
 
-    log_info(logger, "DELETE: file_tag='%s'", file_tag);
+    log_debug(logger, "DELETE: file_tag='%s'", file_tag);
 
     // Parsear file_tag en nombre:tag
     char **parts = string_split(file_tag, ":");
@@ -1614,7 +1734,7 @@ void *atender_delete(void *arg)
     char* nombre = parts[0];
     char* tag = parts[1];
 
-    log_info(logger, "DELETE solicitado para %s:%s", nombre, tag);
+    log_debug(logger, "DELETE solicitado para %s:%s", nombre, tag);
 
     char path_tag[512];
     snprintf(path_tag, sizeof(path_tag), "%s/files/%s/%s", punto_montaje, nombre, tag);
@@ -1650,7 +1770,8 @@ void *atender_delete(void *arg)
                  "%s/%06d.dat", path_logical_dir, i);
 
         if (unlink(path_logical_block) == 0) {
-            log_info(logger, "##<QUERY_ID> - %s:%s Se eliminó el hard link del bloque lógico %d al bloque físico %d", nombre, tag, i, bloque_fisico);
+            // ✅ Log obligatorio: Hard Link Eliminado
+            log_info(logger, "##%d - %s:%s Se eliminó el hard link del bloque lógico %d al bloque físico %d", query_id, nombre, tag, i, bloque_fisico);
         } else {
             log_error(logger, "DELETE: No se pudo unlinkear %s", path_logical_block);
         }
@@ -1667,14 +1788,16 @@ void *atender_delete(void *arg)
         if (st.st_nlink == 1 && bloque_fisico != 0) {
             bitarray_clean_bit(bitmap, bloque_fisico);
             msync(bitmap_mmap_ptr, bitmap_bytes, MS_SYNC);
-            log_info(logger, "##<QUERY_ID> - Bloque Físico Liberado - Número de Bloque: %d", bloque_fisico);
+            // ✅ Log obligatorio: Bloque Físico Liberado
+            log_info(logger, "##%d - Bloque Físico Liberado - Número de Bloque: %d", query_id, bloque_fisico);
         }
     }
 
     config_destroy(metadata);
 
     eliminar_directorio_recursivo(path_tag);
-    log_info(logger, "##<QUERY_ID> - Tag Eliminado %s:%s", nombre, tag);
+    // ✅ Log obligatorio: Tag Eliminado
+    log_info(logger, "##%d - Tag Eliminado %s:%s", query_id, nombre, tag);
 
     send(fd_cliente, &codigo_success, sizeof(int), 0);
 
@@ -1705,19 +1828,30 @@ void *atender_worker_storage(void *arg)
 	int fd_cliente = data->socket_cliente;
 	t_log *logger = storage_logger;  // Usar logger global de storage
 	
+	// ✅ Log obligatorio: Conexión de Worker
+	pthread_mutex_lock(&mutex_workers_storage);
+	int mi_worker_id = ++worker_id_counter;
+	cantidad_workers_conectados++;
+	log_info(logger, "## Se conecta el Worker %d - Cantidad de Workers: %d", mi_worker_id, cantidad_workers_conectados);
+	pthread_mutex_unlock(&mutex_workers_storage);
+	
 	// Enviar tamaño de bloque (handshake inicial)
-	log_info(logger, "Atendiendo a un nuevo WORKER - Enviando tamaño de bloque: %d", TAMANIO_BLOQUE);
+	log_debug(logger, "Enviando tamaño de bloque al Worker %d: %d", mi_worker_id, TAMANIO_BLOQUE);
 	int bytes = send(fd_cliente, &TAMANIO_BLOQUE, sizeof(int), 0);
 	if (bytes == -1)
 	{
 		log_error(logger, "Fallo el envio del tamaño de bloque");
+		pthread_mutex_lock(&mutex_workers_storage);
+		cantidad_workers_conectados--;
+		log_info(logger, "## Se desconecta el Worker %d - Cantidad de Workers: %d", mi_worker_id, cantidad_workers_conectados);
+		pthread_mutex_unlock(&mutex_workers_storage);
 		close(fd_cliente);
 		free(data);
 		return NULL;
 	}
 	
 	// Loop para procesar operaciones del Worker en la misma conexión
-	log_info(logger, "Worker conectado - esperando operaciones...");
+	log_debug(logger, "Worker %d conectado - esperando operaciones...", mi_worker_id);
 	
 	while (1)
 	{
@@ -1726,11 +1860,11 @@ void *atender_worker_storage(void *arg)
 		
 		if (bytes <= 0)
 		{
-			log_info(logger, "Worker desconectado");
+			log_debug(logger, "Worker %d desconectado (recv)", mi_worker_id);
 			break;
 		}
 		
-		log_info(logger, "Worker - Operación recibida: %d", cod_op);
+		log_debug(logger, "Worker %d - Operación recibida: %d", mi_worker_id, cod_op);
 		
 		// Crear data para los handlers (NO la liberamos, ellos lo hacen)
 		t_attend_client_data_storage *handler_data = malloc(sizeof(t_attend_client_data_storage));
@@ -1767,16 +1901,22 @@ void *atender_worker_storage(void *arg)
 			break;
 		case 28:  // END
 			atender_end(handler_data);
-			log_info(logger, "Worker envió END, cerrando conexión");
+			log_debug(logger, "Worker %d envió END, cerrando conexión", mi_worker_id);
 			goto finalizar;
 		default:
-			log_warning(logger, "Código de operación desconocido del Worker: %d", cod_op);
+			log_warning(logger, "Código de operación desconocido del Worker %d: %d", mi_worker_id, cod_op);
 			free(handler_data);
 			break;
 		}
 	}
 	
 finalizar:
+	// ✅ Log obligatorio: Desconexión de Worker
+	pthread_mutex_lock(&mutex_workers_storage);
+	cantidad_workers_conectados--;
+	log_info(logger, "## Se desconecta el Worker %d - Cantidad de Workers: %d", mi_worker_id, cantidad_workers_conectados);
+	pthread_mutex_unlock(&mutex_workers_storage);
+	
 	close(fd_cliente);
 	free(data);
 	return NULL;
@@ -1784,6 +1924,9 @@ finalizar:
 
 int main(int argc, char *argv[])
 {
+    // Ignorar SIGPIPE para evitar crash cuando un Worker se desconecta abruptamente
+    signal(SIGPIPE, SIG_IGN);
+    
     iniciar_config_storage(argv[1]);
     iniciar_logger_storage();
     leer_config();
@@ -1819,7 +1962,7 @@ int main(int argc, char *argv[])
 			continue;
 		}
 
-		log_info(storage_logger, "Llego una nueva conexion. Cod Op: %d", cod_op);
+		log_debug(storage_logger, "Llego una nueva conexion. Cod Op: %d", cod_op);
 		switch (cod_op)
 		{
 		case 2:  // TAM_BLOQUE - Worker handshake
