@@ -2,7 +2,8 @@
 set -u
 set -o pipefail
 
-ROOT="/home/utnso/tp/tp-2025-2c-Los-Kernelitos"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 CONFIG_DIR="$ROOT/configs"
 QC_DIR="$ROOT/query_control"
 
@@ -93,8 +94,20 @@ fase_memoria_worker_2() {
     stop_infra
 }
 
+kill_processes_before_start() {
+    echo "[CLEANUP] Matando procesos previos de master, storage, workers y query_control..."
+
+    pkill master 2>/dev/null
+    pkill worker 2>/dev/null
+    pkill storage 2>/dev/null
+    pkill query_control 2>/dev/null
+
+    echo "[CLEANUP] Procesos previos matados."
+}
+
 # ----------------- main -----------------
 
+kill_processes_before_start
 echo "===== PRUEBA 2 - MEMORIA WORKER ====="
 fase_memoria_worker_1
 fase_memoria_worker_2

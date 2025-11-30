@@ -2,7 +2,8 @@
 set -u
 set -o pipefail
 
-ROOT="/home/utnso/tp/tp-2025-2c-Los-Kernelitos"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 CONFIG_DIR="$ROOT/configs"
 
 # configs de la prueba 1
@@ -33,6 +34,18 @@ stop_master() {
         kill "$MASTER_PID" 2>/dev/null || true
     fi
 }
+
+kill_processes_before_start() {
+    echo "[CLEANUP] Matando procesos previos de master, storage, workers y query_control..."
+
+    pkill master 2>/dev/null
+
+    echo "[CLEANUP] Procesos previos matados."
+}
+
+# ----------------- main -----------------
+
+kill_processes_before_start
 
 echo "===== MASTER - PRUEBA 1 (PUERTO=$PORT_MASTER) ====="
 

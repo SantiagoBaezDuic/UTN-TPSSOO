@@ -12,7 +12,8 @@ MASTER_PORT="$2"
 STORAGE_IP="$3"
 STORAGE_PORT="$4"
 
-ROOT="/home/utnso/tp/tp-2025-2c-Los-Kernelitos"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 CONFIG_DIR="$ROOT/configs"
 QC_DIR="$ROOT/query_control"
 
@@ -97,13 +98,16 @@ run_fifo_phase() {
 
     echo "  - FIFO_1 (PRIO=4)"
     ./bin/query_control query_control.config "FIFO_1" 4 &
-
+    sleep 0.1
+    
     echo "  - FIFO_2 (PRIO=3)"
     ./bin/query_control query_control.config "FIFO_2" 3 &
-
+    sleep 0.1
+    
     echo "  - FIFO_3 (PRIO=5)"
     ./bin/query_control query_control.config "FIFO_3" 5 &
-
+    sleep 0.1
+    
     echo "  - FIFO_4 (PRIO=1)"
     ./bin/query_control query_control.config "FIFO_4" 1
 
@@ -129,13 +133,16 @@ run_aging_phase() {
 
     echo "  - AGING_1 (PRIO=4)"
     ./bin/query_control query_control.config "AGING_1" 4 &
-
+    sleep 0.1
+    
     echo "  - AGING_2 (PRIO=3)"
     ./bin/query_control query_control.config "AGING_2" 3 &
-
+    sleep 0.1
+    
     echo "  - AGING_3 (PRIO=5)"
     ./bin/query_control query_control.config "AGING_3" 5 &
-
+    sleep 0.1
+    
     echo "  - AGING_4 (PRIO=1)"
     ./bin/query_control query_control.config "AGING_4" 1
 
@@ -143,7 +150,18 @@ run_aging_phase() {
     stop_workers
 }
 
-# ---------- main ----------
+kill_processes_before_start() {
+    echo "[CLEANUP] Matando procesos previos de master, storage, workers y query_control..."
+
+    pkill worker 2>/dev/null
+    pkill query_control 2>/dev/null
+
+    echo "[CLEANUP] Procesos previos matados."
+}
+
+# ----------------- main -----------------
+
+kill_processes_before_start
 
 echo "===== PRUEBA 1 - WORKERS + QUERY CONTROL ====="
 echo "[INFO] MASTER:  ${MASTER_IP}:${MASTER_PORT}"

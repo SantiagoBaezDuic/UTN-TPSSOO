@@ -2,7 +2,8 @@
 set -u
 set -o pipefail
 
-ROOT="/home/utnso/tp/tp-2025-2c-Los-Kernelitos"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 CONFIG_DIR="$ROOT/configs"
 
 STORAGE_CFG="$CONFIG_DIR/storage4.config"
@@ -28,6 +29,18 @@ stop_storage() {
         kill "$STORAGE_PID" 2>/dev/null || true
     fi
 }
+
+kill_processes_before_start() {
+    echo "[CLEANUP] Matando procesos previos de storage"
+
+    pkill storage 2>/dev/null
+
+    echo "[CLEANUP] Procesos previos matados."
+}
+
+# -------------- main --------------
+
+kill_processes_before_start
 
 echo "===== PRUEBA 4 - STORAGE (PUERTO=$PORT_STORAGE) ====="
 

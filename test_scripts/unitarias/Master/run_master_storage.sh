@@ -2,7 +2,8 @@
 set -u
 set -o pipefail
 
-ROOT="/home/utnso/tp/tp-2025-2c-Los-Kernelitos"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 CONFIG_DIR="$ROOT/configs"
 
 MASTER_CFG="$CONFIG_DIR/master4.config"
@@ -28,6 +29,18 @@ stop_master() {
         kill "$MASTER_PID" 2>/dev/null || true
     fi
 }
+
+kill_processes_before_start() {
+    echo "[CLEANUP] Matando procesos previos de master, storage, workers y query_control..."
+
+    pkill master 2>/dev/null
+
+    echo "[CLEANUP] Procesos previos matados."
+}
+
+# ----------------- main -----------------
+
+kill_processes_before_start
 
 echo "===== PRUEBA 4 - MASTER (PUERTO=$PORT_MASTER) ====="
 

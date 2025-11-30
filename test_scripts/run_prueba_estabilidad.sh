@@ -2,7 +2,8 @@
 set -u
 set -o pipefail
 
-ROOT="/home/utnso/tp/tp-2025-2c-Los-Kernelitos"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 CONFIG_DIR="$ROOT/configs"
 QC_DIR="$ROOT/query_control"
 
@@ -128,7 +129,20 @@ wait_for_queries() {
     echo "[OK] Todas las queries AGING terminaron correctamente."
 }
 
+kill_processes_before_start() {
+    echo "[CLEANUP] Matando procesos previos de master, storage, workers y query_control..."
+
+    pkill master 2>/dev/null
+    pkill worker 2>/dev/null
+    pkill storage 2>/dev/null
+    pkill query_control 2>/dev/null
+
+    echo "[CLEANUP] Procesos previos matados."
+}
+
 # ----------------- main -----------------
+
+kill_processes_before_start
 
 echo "===== PRUEBA DE ESTABILIDAD GENERAL (TEST $TEST_NUM) ====="
 
