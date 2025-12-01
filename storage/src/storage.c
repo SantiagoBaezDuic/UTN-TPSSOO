@@ -382,7 +382,7 @@ void crear_dir_files(){
 
     char buffer[256];
     int len = snprintf(buffer, sizeof(buffer),
-        "TAMAÑO=%d\nESTADO=COMMITED\nBLOCKS=[0]\n", TAMANIO_BLOQUE);
+        "TAMAÑO=%d\nESTADO=COMMITED\nBLOCKS=[]\n", TAMANIO_BLOQUE);
 
     if (write(fd, buffer, len) != len) {
         log_error(storage_logger, "Error escribiendo metadata.config");
@@ -571,7 +571,7 @@ int crear_file(const char *nombre_archivo, const char* tag_inicial)
     int len = snprintf(buffer, sizeof(buffer),
                        "TAMAÑO=0\n"
                        "ESTADO=WORK_IN_PROGRESS\n"
-                       "BLOCKS=[0]\n");
+                       "BLOCKS=[]\n");
 
     write(fd, buffer, len);
     fsync(fd);
@@ -752,26 +752,50 @@ static bool bloque_fisico_sigue_usado_por_otro(int bloque_fisico,
     return false;
 }
 
-// Escribe el metadata.config con el nuevo tamaño y los nuevos bloques
-static void escribir_metadata_truncate(const char *path_metadata,
-                                       int nuevo_tamano,
-                                       int *bloques_int,
-                                       int bloques_nuevos) {
-    int fd = open(path_metadata, O_WRONLY | O_TRUNC);
+void escribir_metadata_truncate(const char *path_metadata,
+                                int nuevo_tamano,
+                                int *bloques_int,
+                                int bloques_nuevos)
+{
+    // 1) Leer el ESTADO actual (si existe metadata previa)
+    char estado_actual[64] = "WORK_IN_PROGRESS";  // valor por defecto
+
+    t_config *old = config_create((char *)path_metadata);
+    if (old) {
+        char *estado_cfg = config_get_string_value(old, "ESTADO");
+        if (estado_cfg != NULL) {
+            // copiamos en un buffer propio para no depender de t_config
+            snprintf(estado_actual, sizeof(estado_actual), "%s", estado_cfg);
+        }
+        config_destroy(old);
+    }
+
+    // 2) Abrir metadata.config para reescribirlo completo
+    int fd = open(path_metadata, O_WRONLY | O_CREAT | O_TRUNC, 0666);
     if (fd == -1) {
+        perror("escribir_metadata_truncate: open");
         return;
     }
 
-    dprintf(fd, "TAMAÑO=%d\nESTADO=WORK_IN_PROGRESS\nBLOCKS=[", nuevo_tamano);
+    // 3) Escribir TAMAÑO y ESTADO
+    dprintf(fd, "TAMAÑO=%d\n", nuevo_tamano);
+    dprintf(fd, "ESTADO=%s\n", estado_actual);
 
-    for (int i = 0; i < bloques_nuevos; i++) {
-        dprintf(fd, "%d", bloques_int[i]);
-        if (i < bloques_nuevos - 1) {
-            dprintf(fd, ",");
+    // 4) Escribir BLOCKS=[...]
+    dprintf(fd, "BLOCKS=[");
+
+    if (bloques_nuevos > 0 && bloques_int != NULL) {
+        for (int i = 0; i < bloques_nuevos; i++) {
+            dprintf(fd, "%d", bloques_int[i]);
+            if (i < bloques_nuevos - 1) {
+                dprintf(fd, ",");
+            }
         }
     }
 
     dprintf(fd, "]\n");
+
+    fsync(fd);
     close(fd);
 }
 
@@ -781,190 +805,107 @@ void *atender_truncate(void *arg)
     int fd_cliente = data->socket_cliente;
     t_log *logger = data->logger;
 
-    log_debug(logger, "TRUNCATE recibido - parseando paquete");
+    log_debug(logger, "TRUNCATE recibido");
 
-    // Recibo tamaño del buffer
+    // ====== 1. Recibir paquete ======
     int buffer_size;
-    if (recv(fd_cliente, &buffer_size, sizeof(int), MSG_WAITALL) <= 0) {
-        log_error(logger, "TRUNCATE: Error al recibir buffer_size");
-        free(data);
-        return NULL;
-    }
+    recv(fd_cliente, &buffer_size, sizeof(int), MSG_WAITALL);
 
     void *buffer = malloc(buffer_size);
-    if (!buffer) {
-        log_error(logger, "TRUNCATE: Sin memoria para buffer");
-        free(data);
-        return NULL;
-    }
+    recv(fd_cliente, buffer, buffer_size, MSG_WAITALL);
 
-    if (recv(fd_cliente, buffer, buffer_size, MSG_WAITALL) <= 0) {
-        log_error(logger, "TRUNCATE: Error al recibir buffer");
-        free(buffer);
-        free(data);
-        return NULL;
-    }
+    int desp = 0;
 
-    // Parsear buffer: [len_qid][query_id][len_file_tag][file_tag][len_size][size]
-    int desplazamiento = 0;
+    int len_qid; memcpy(&len_qid, buffer+desp, 4); desp+=4;
+    int query_id; memcpy(&query_id, buffer+desp, 4); desp+=4;
 
-    int len_qid;
-    memcpy(&len_qid, buffer + desplazamiento, sizeof(int));
-    desplazamiento += sizeof(int);
+    int len_file_tag; memcpy(&len_file_tag, buffer+desp, 4); desp+=4;
 
-    int query_id;
-    memcpy(&query_id, buffer + desplazamiento, sizeof(int));
-    desplazamiento += sizeof(int);
+    char *file_tag = malloc(len_file_tag+1);
+    memcpy(file_tag, buffer+desp, len_file_tag);
+    file_tag[len_file_tag] = '\0';
+    desp += len_file_tag;
 
-    int len_file_tag;
-    memcpy(&len_file_tag, buffer + desplazamiento, sizeof(int));
-    desplazamiento += sizeof(int);
+    int len_size; memcpy(&len_size, buffer+desp, 4); desp+=4;
+    int nuevo_tamano; memcpy(&nuevo_tamano, buffer+desp, 4);
 
-    char *file_tag = malloc(len_file_tag);
-    if (!file_tag) {
-        log_error(logger, "TRUNCATE: Sin memoria para file_tag");
-        free(buffer);
-        free(data);
-        return NULL;
-    }
-    memcpy(file_tag, buffer + desplazamiento, len_file_tag);
-    desplazamiento += len_file_tag;
-
-    int len_size;
-    memcpy(&len_size, buffer + desplazamiento, sizeof(int));
-    desplazamiento += sizeof(int);
-
-    int nuevo_tamano;
-    memcpy(&nuevo_tamano, buffer + desplazamiento, sizeof(int));
-
-    log_debug(logger, "TRUNCATE: query_id=%d, file_tag='%s', nuevo_tamano=%d",
-              query_id, file_tag, nuevo_tamano);
-
-    // Separar file_tag en nombre y tag
+    // ====== 2. Parsear nombre:tag ======
     char **parts = string_split(file_tag, ":");
-    if (!parts || !parts[0] || !parts[1]) {
-        log_error(logger, "TRUNCATE: Formato inválido en FILE:TAG");
-        if (parts) string_array_destroy(parts);
-        free(file_tag);
-        free(buffer);
-        send(fd_cliente, &codigo_error, sizeof(int), 0);
-        free(data);
-        return NULL;
-    }
-
-    char *nombre_archivo = parts[0];
+    char *nombre = parts[0];
     char *tag = parts[1];
 
     char path_metadata[512];
     snprintf(path_metadata, sizeof(path_metadata),
              "%s/files/%s/%s/metadata.config",
-             punto_montaje, nombre_archivo, tag);
-
-    log_debug(logger, "TRUNCATE solicitado para %s:%s con nuevo tamaño %d (metadata: %s)",
-              nombre_archivo, tag, nuevo_tamano, path_metadata);
+             punto_montaje, nombre, tag);
 
     t_config *metadata = config_create(path_metadata);
     if (!metadata) {
-        log_error(logger, "TRUNCATE: No se pudo abrir metadata.config para %s:%s",
-                  nombre_archivo, tag);
-        send(fd_cliente, &codigo_error, sizeof(int), 0);
-        goto finalizar;
+        log_error(logger, "TRUNCATE: no existe metadata");
+        send(fd_cliente, &codigo_error, 4, 0);
+        goto end;
     }
 
-    int tamano_actual = config_get_int_value(metadata, "TAMAÑO");
-    char **bloques = config_get_array_value(metadata, "BLOCKS");
+    int tam_actual = config_get_int_value(metadata,"TAMAÑO");
+    char **bloques = config_get_array_value(metadata,"BLOCKS");
+    int cant_bloques = contar_bloques(bloques);
 
-    int bloques_actuales = contar_bloques(bloques);
-    int *bloques_int = copiar_bloques_a_int(bloques, bloques_actuales);
+    int bloques_actuales = (tam_actual + TAMANIO_BLOQUE-1)/TAMANIO_BLOQUE;
+    int bloques_nuevos   = (nuevo_tamano + TAMANIO_BLOQUE-1)/TAMANIO_BLOQUE;
 
-    if (bloques_actuales > 0 && !bloques_int) {
-        log_error(logger, "TRUNCATE: Sin memoria para vector de bloques");
-        config_destroy(metadata);
-        send(fd_cliente, &codigo_error, sizeof(int), 0);
-        goto finalizar;
+    log_debug(logger, "TRUNCATE: actual=%d nuevos=%d", bloques_actuales, bloques_nuevos);
+
+    // ==== ARMAR VECTOR NUEVO DE BLOQUES ====
+    int *bloques_int = malloc(sizeof(int) * bloques_nuevos);
+
+    // copiar solo los bloques que siguen existiendo
+    for (int i = 0; i < bloques_nuevos; i++) {
+        if (i < cant_bloques)
+            bloques_int[i] = atoi(bloques[i]);
+        else
+            bloques_int[i] = 0; // caso raro, pero válido
     }
 
-    int bloques_nuevos = (nuevo_tamano + TAMANIO_BLOQUE - 1) / TAMANIO_BLOQUE;
-    log_debug(logger, "TRUNCATE: tam_actual=%d, bloques_actuales=%d, bloques_nuevos=%d",
-              tamano_actual, bloques_actuales, bloques_nuevos);
+    // ====== 3. Achicar ======
+    if (bloques_nuevos < cant_bloques) {
+        for (int i = cant_bloques-1; i >= bloques_nuevos; i--) {
 
-    // AUmentar fs
-    if (bloques_nuevos > bloques_actuales) {
-        if (!asegurar_directorio_logical_blocks(nombre_archivo, tag, logger)) {
-            if (bloques_int) free(bloques_int);
-            config_destroy(metadata);
-            send(fd_cliente, &codigo_error, sizeof(int), 0);
-            goto finalizar;
-        }
+            int bloque_fisico = atoi(bloques[i]);
 
-        // Redimensionar vector de bloques para incluir los nuevos
-        int *nuevo_vec = realloc(bloques_int, sizeof(int) * bloques_nuevos);
-        if (!nuevo_vec) {
-            log_error(logger, "TRUNCATE: Error al hacer realloc de bloques_int");
-            if (bloques_int) free(bloques_int);
-            config_destroy(metadata);
-            send(fd_cliente, &codigo_error, sizeof(int), 0);
-            goto finalizar;
-        }
-        bloques_int = nuevo_vec;
-
-        // Los bloques viejos se mantienen; los nuevos apuntan a block0 y se registran como 0
-        for (int i = bloques_actuales; i < bloques_nuevos; i++) {
-            if (!crear_logical_block_a_block0(nombre_archivo, tag, i, logger)) {
-                log_error(logger, "TRUNCATE: Error creando logical block %d -> block0", i);
-                free(bloques_int);
-                config_destroy(metadata);
-                send(fd_cliente, &codigo_error, sizeof(int), 0);
-                goto finalizar;
-            }
-            bloques_int[i] = 0;
-        }
-    }
-    // achicar fs
-    else if (bloques_nuevos < bloques_actuales) {
-        for (int i = bloques_actuales - 1; i >= bloques_nuevos; i--) {
-            int bloque_fisico = bloques_int[i];
-
-            // Eliminar archivo lógico
+            // borrar lógico
             char path_logical[512];
-            snprintf(path_logical, sizeof(path_logical),
-                     "%s/files/%s/%s/logical_blocks/%06d.dat",
-                     punto_montaje, nombre_archivo, tag, i);
-
+            snprintf(path_logical,sizeof(path_logical),
+                "%s/files/%s/%s/logical_blocks/%06d.dat",
+                punto_montaje,nombre,tag,i);
             unlink(path_logical);
-            log_debug(logger, "TRUNCATE: Bloque lógico eliminado: %s", path_logical);
 
-            // Verificar si el bloque físico sigue siendo usado por algún otro file:tag
-            if (!bloque_fisico_sigue_usado_por_otro(bloque_fisico,
-                                                    nombre_archivo,
-                                                    tag)) {
-                if (bloque_fisico != 0) {
-                    bitarray_clean_bit(bitmap, bloque_fisico);
-                    msync(bitmap_mmap_ptr, bitmap_bytes, MS_SYNC);
-                    log_info(logger, "##%d - Bloque Físico Liberado - Número de Bloque: %d",
-                             query_id, bloque_fisico);
-                }
+            // liberar físico si corresponde
+            if (bloque_fisico != 0) {
+                bitarray_clean_bit(bitmap, bloque_fisico);
+                msync(bitmap_mmap_ptr, bitmap_bytes, MS_SYNC);
+                log_info(logger, "##%d - Bloque Físico Liberado - Número de Bloque: %d",
+                         query_id, bloque_fisico);
             }
         }
     }
 
-    // Reescribir metadata con el nuevo tamaño y la nueva lista BLOCKS
+    // ====== 4. Reescribir metadata limpia ======
     escribir_metadata_truncate(path_metadata, nuevo_tamano, bloques_int, bloques_nuevos);
 
-    if (bloques_int) free(bloques_int);
-    config_destroy(metadata);
-
     log_info(logger, "##%d - File Truncado %s:%s - Tamaño: %d",
-             query_id, nombre_archivo, tag, nuevo_tamano);
-    send(fd_cliente, &codigo_success, sizeof(int), 0);
+             query_id, nombre, tag, nuevo_tamano);
 
-finalizar:
-    if (parts) string_array_destroy(parts);
+    send(fd_cliente, &codigo_success, 4, 0);
+
+end:
+    if (bloques_int) free(bloques_int);
+    string_array_destroy(parts);
     free(file_tag);
     free(buffer);
     free(data);
     return NULL;
 }
+
 
 
 int reservar_bloque_fisico_libre(int query_id, t_log *logger) {
@@ -1233,11 +1174,10 @@ finalizar:
 
 void *atender_read(void *arg)
 {
-	t_attend_client_data *data = (t_attend_client_data *)arg;
-	int fd_cliente = data->socket_cliente;
-	t_log *logger = data->logger;
+    t_attend_client_data *data = (t_attend_client_data *)arg;
+    int fd_cliente = data->socket_cliente;
+    t_log *logger = data->logger;
 
-    // Worker envía: [query_id][len_file][file_tag][numero_pagina]
     int query_id;
     if (recv(fd_cliente, &query_id, sizeof(int), MSG_WAITALL) <= 0) {
         log_debug(logger, "READ: Worker desconectado al recibir query_id");
@@ -1251,14 +1191,24 @@ void *atender_read(void *arg)
         free(data);
         return NULL;
     }
-    
-    char* file_tag = malloc(len_file_tag);
+
+    // Reservo +1 para garantizar terminación en '\0'
+    char *file_tag = malloc(len_file_tag + 1);
+    if (!file_tag) {
+        log_error(logger, "READ: sin memoria para file_tag");
+        int resultado = -1;
+        send(fd_cliente, &resultado, sizeof(int), 0);
+        free(data);
+        return NULL;
+    }
+
     if (recv(fd_cliente, file_tag, len_file_tag, MSG_WAITALL) <= 0) {
         log_debug(logger, "READ: Worker desconectado al recibir file_tag");
         free(file_tag);
         free(data);
         return NULL;
     }
+    file_tag[len_file_tag] = '\0';
 
     int nro_bloque;
     if (recv(fd_cliente, &nro_bloque, sizeof(int), MSG_WAITALL) <= 0) {
@@ -1270,37 +1220,47 @@ void *atender_read(void *arg)
 
     log_debug(logger, "READ solicitado: %s - bloque lógico %d", file_tag, nro_bloque);
 
-    // Parsear file_tag en nombre:tag
+    // Parsear FILE:TAG
     char **parts = string_split(file_tag, ":");
     if (!parts || !parts[0] || !parts[1]) {
         log_error(logger, "READ: Formato inválido en FILE:TAG");
+
+        int resultado = -1;
+        send(fd_cliente, &resultado, sizeof(int), 0);
+
         if (parts) string_array_destroy(parts);
         free(file_tag);
-        send(fd_cliente, &codigo_error, sizeof(int), 0);
         free(data);
         return NULL;
     }
 
-    char* nombre = parts[0];
-    char* tag = parts[1];
+    char *nombre = parts[0];
+    char *tag    = parts[1];
 
     log_debug(logger, "READ: %s:%s - bloque %d", nombre, tag, nro_bloque);
 
     char path_metadata[512];
     snprintf(path_metadata, sizeof(path_metadata),
-             "%s/files/%s/%s/metadata.config", punto_montaje, nombre, tag);
+             "%s/files/%s/%s/metadata.config",
+             punto_montaje, nombre, tag);
 
     t_config *metadata = config_create(path_metadata);
     if (!metadata) {
-        log_error(logger, "No se pudo abrir metadata de %s:%s", nombre, tag);
-        send(fd_cliente, &codigo_error, sizeof(int), 0);
+        log_error(logger, "READ: No se pudo abrir metadata de %s:%s", nombre, tag);
+
+        int resultado = -1;
+        send(fd_cliente, &resultado, sizeof(int), 0);
+
         goto finalizar;
     }
 
     char **bloques = config_get_array_value(metadata, "BLOCKS");
     if (!bloques) {
-        log_error(logger, "No se pudo leer BLOCKS en metadata de %s:%s", nombre, tag);
-        send(fd_cliente, &codigo_error, sizeof(int), 0);
+        log_error(logger, "READ: No se pudo leer BLOCKS en metadata de %s:%s", nombre, tag);
+
+        int resultado = -1;
+        send(fd_cliente, &resultado, sizeof(int), 0);
+
         config_destroy(metadata);
         goto finalizar;
     }
@@ -1308,10 +1268,13 @@ void *atender_read(void *arg)
     int cant_bloques = 0;
     while (bloques[cant_bloques]) cant_bloques++;
 
-    if (nro_bloque >= cant_bloques) {
-        log_error(logger, "Bloque lógico %d fuera de rango (%d)", nro_bloque, cant_bloques);
+    if (nro_bloque < 0 || nro_bloque >= cant_bloques) {
+        log_error(logger, "READ: Bloque lógico %d fuera de rango (0..%d)",
+                  nro_bloque, cant_bloques - 1);
+
         int resultado = -1;
         send(fd_cliente, &resultado, sizeof(int), 0);
+
         config_destroy(metadata);
         goto finalizar;
     }
@@ -1319,20 +1282,28 @@ void *atender_read(void *arg)
     int bloque_fisico = atoi(bloques[nro_bloque]);
 
     char path_block[512];
-    snprintf(path_block, sizeof(path_block), "%s/physical_blocks/block%04d.dat", punto_montaje, bloque_fisico);
+    snprintf(path_block, sizeof(path_block),
+             "%s/physical_blocks/block%04d.dat",
+             punto_montaje, bloque_fisico);
 
-    //leo el contenido del bloque
     int fd = open(path_block, O_RDONLY);
     if (fd == -1) {
-        log_error(logger, "No se pudo abrir bloque físico %s", path_block);
+        log_error(logger, "READ: No se pudo abrir bloque físico %s", path_block);
+
+        int resultado = -1;
+        send(fd_cliente, &resultado, sizeof(int), 0);
+
         config_destroy(metadata);
         goto finalizar;
     }
 
-    // Usar TAMANIO_BLOQUE global en lugar de tam_bloque
     char *buffer = malloc(TAMANIO_BLOQUE);
     if (!buffer) {
-        log_error(logger, "No hay memoria para lectura de bloque");
+        log_error(logger, "READ: No hay memoria para lectura de bloque");
+
+        int resultado = -1;
+        send(fd_cliente, &resultado, sizeof(int), 0);
+
         close(fd);
         config_destroy(metadata);
         goto finalizar;
@@ -1342,7 +1313,12 @@ void *atender_read(void *arg)
     close(fd);
 
     if (bytes_read < 0) {
-        log_error(logger, "Error leyendo bloque %d (%s)", bloque_fisico, path_block);
+        log_error(logger, "READ: Error leyendo bloque %d (%s)",
+                  bloque_fisico, path_block);
+
+        int resultado = -1;
+        send(fd_cliente, &resultado, sizeof(int), 0);
+
         free(buffer);
         config_destroy(metadata);
         goto finalizar;
@@ -1350,28 +1326,28 @@ void *atender_read(void *arg)
 
     usleep(retardo_acceso_bloque * 1000);
 
-    // ✅ Log obligatorio: Bloque Lógico Leído
-    log_info(logger, "##%d - Bloque Lógico Leído %s:%s - Número de Bloque: %d", query_id, nombre, tag, nro_bloque);
+    // Log obligatorio: bloque lógico leído
+    log_info(logger,
+             "##%d - Bloque Lógico Leído %s:%s - Número de Bloque: %d",
+             query_id, nombre, tag, nro_bloque);
 
     // Enviar código de resultado (0 = OK) antes de los datos
     int resultado = 0;
     send(fd_cliente, &resultado, sizeof(int), 0);
-    
-    // Worker espera solo el contenido del bloque (TAMANIO_BLOQUE bytes)
+
+    // Enviar siempre TAMANIO_BLOQUE bytes
     send(fd_cliente, buffer, TAMANIO_BLOQUE, 0);
 
     free(buffer);
     config_destroy(metadata);
-    
+
 finalizar:
-    // Liberar memoria
     if (parts) string_array_destroy(parts);
     free(file_tag);
-    // NO cerrar - manejado por atender_worker_storage
-    // close(fd_cliente);
     free(data);
-	return NULL;
+    return NULL;
 }
+
 
 int crear_tag_desde_metadata(const char *nombre_archivo,
                              const char *tag_origen,

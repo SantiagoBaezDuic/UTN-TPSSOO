@@ -669,7 +669,7 @@ int handle_write(char **tokens, int conexion_storage, t_log *worker_logger) {
     return 0;
 }
 
-int handle_read(char **tokens, int conexion_storage, t_log *worker_logger) {
+/*int handle_read(char **tokens, int conexion_storage, t_log *worker_logger) {
     if (!tokens[1] || !tokens[2] || !tokens[3]) {
         log_error(worker_logger, "READ: Faltan parámetros <FILE:TAG> <DIR_BASE> <TAMAÑO>");
         return -1;
@@ -776,7 +776,7 @@ int handle_read(char **tokens, int conexion_storage, t_log *worker_logger) {
             }
             
             if (resultado != 0) {
-                log_error(worker_logger, "READ: Error del Storage - lectura fuera del límite");
+                log_error(worker_logger, "READ: Error del Storage - lectura fuera del límite - resultado: %d", resultado);
                 free(buffer_lectura);
                 string_array_destroy(parts);
                 return -1;
@@ -849,7 +849,179 @@ int handle_read(char **tokens, int conexion_storage, t_log *worker_logger) {
     free(buffer_lectura);
     string_array_destroy(parts);
     return 0;
+}*/
+
+int handle_read(char **tokens, int conexion_storage, t_log *worker_logger) {
+    if (!tokens[1] || !tokens[2] || !tokens[3]) {
+        log_error(worker_logger, "READ: Faltan parámetros <FILE:TAG> <DIR_BASE> <TAMAÑO>");
+        return -1;
+    }
+
+    char* file_tag = tokens[1];
+    int dir_base = atoi(tokens[2]);
+    int tamanio_lectura = atoi(tokens[3]);
+
+    char **parts = string_split(file_tag, ":");
+    if (!parts || !parts[0] || !parts[1]) {
+        log_error(worker_logger, "READ: Formato inválido en FILE:TAG");
+        if (parts) string_array_destroy(parts);
+        return -1;
+    }
+
+    char* buffer_lectura = malloc(tamanio_lectura + 1);
+    memset(buffer_lectura, 0, tamanio_lectura + 1);
+
+    int tamanio_pagina = memoria_worker->tamanio_pagina;
+    int pagina_inicio = dir_base / tamanio_pagina;
+    int offset_inicio = dir_base % tamanio_pagina;
+    int bytes_leidos = 0;
+
+    while (bytes_leidos < tamanio_lectura) {
+
+        int numero_pagina = pagina_inicio + (bytes_leidos + offset_inicio) / tamanio_pagina;
+        int offset_pagina = (offset_inicio + bytes_leidos) % tamanio_pagina;
+        int bytes_a_leer = tamanio_pagina - offset_pagina;
+
+        if (bytes_a_leer > (tamanio_lectura - bytes_leidos)) {
+            bytes_a_leer = tamanio_lectura - bytes_leidos;
+        }
+
+        entrada_pagina_t* pagina = buscar_pagina_en_memoria(file_tag, numero_pagina);
+
+        if (!pagina) {
+
+            int marco = obtener_marco_libre(memoria_worker);
+            if (marco == -1) {
+                entrada_pagina_t* victima = seleccionar_victima(replacement_algorithm);
+
+                if (!victima) {
+                    log_error(worker_logger, "READ: No hay marcos libres ni víctima para reemplazar");
+                    goto error_read;
+                }
+
+                if (victima->modificado) {
+                    if (flush_pagina_a_storage(victima, conexion_storage) != 0) {
+                        log_error(worker_logger, "READ: Error en flush de página víctima");
+                        goto error_read;
+                    }
+                }
+
+                marco = victima->marco;
+                victima->presente = 0;
+                list_remove_element(paginas_en_memoria, victima);
+            }
+
+            // -----------------------
+            //   PEDIR BLOQUE A STORAGE
+            // -----------------------
+
+            int cod_op = READ;
+            send(conexion_storage, &cod_op, sizeof(int), 0);
+
+            int query_id = obtener_query_id();
+            send(conexion_storage, &query_id, sizeof(int), 0);
+
+            int len_file = strlen(file_tag) + 1;
+            send(conexion_storage, &len_file, sizeof(int), 0);
+            send(conexion_storage, file_tag, len_file, 0);
+            send(conexion_storage, &numero_pagina, sizeof(int), 0);
+
+            // -----------------------
+            //   RECIBIR RESULTADO
+            // -----------------------
+
+            int resultado;
+            int recv_bytes = recv(conexion_storage, &resultado, sizeof(int), MSG_WAITALL);
+
+            if (recv_bytes <= 0) {
+                log_error(worker_logger, "READ: Storage desconectado (recv resultado)");
+                goto error_read;
+            }
+
+            if (resultado != 0) {
+                // 🔥 IMPORTANTE: diferenciamos el error
+                if (resultado == -1) {
+                    log_error(worker_logger,
+                             "READ: Storage informó 'fuera de límite' (bloque inexistente)");
+                } else {
+                    log_error(worker_logger,
+                             "READ: Storage devolvió error código %d", resultado);
+                }
+                goto error_read;
+            }
+
+            void* direccion_marco = memoria_worker->espacio_usuario + (marco * tamanio_pagina);
+            recv_bytes = recv(conexion_storage, direccion_marco, tamanio_pagina, MSG_WAITALL);
+
+            if (recv_bytes <= 0) {
+                log_error(worker_logger, "READ: Error recibiendo contenido desde Storage");
+                goto error_read;
+            }
+
+            pagina = crear_entrada_pagina(numero_pagina, marco, file_tag);
+            t_list* tabla = obtener_tabla(file_tag);
+            if (!tabla) {
+                crear_tabla_para_archivo(file_tag);
+                tabla = obtener_tabla(file_tag);
+            }
+
+            list_add(tabla, pagina);
+            list_add(paginas_en_memoria, pagina);
+        }
+
+        // -----------------------
+        //   LEER DE MEMORIA
+        // -----------------------
+
+        int direccion_fisica = (pagina->marco * tamanio_pagina) + offset_pagina;
+        void* direccion = memoria_worker->espacio_usuario + direccion_fisica;
+
+        memcpy(buffer_lectura + bytes_leidos, direccion, bytes_a_leer);
+
+        // Log mínimo requerido
+        char valor_leido[32];
+        snprintf(valor_leido, sizeof(valor_leido), "%.*s", bytes_a_leer > 20 ? 20 : bytes_a_leer,
+                 buffer_lectura + bytes_leidos);
+
+        log_info(worker_logger,
+                 "Query %d: Acción: LEER - Dirección Física: %d - Valor: %s",
+                 obtener_query_id(), direccion_fisica, valor_leido);
+
+        marcar_acceso_pagina(pagina);
+        bytes_leidos += bytes_a_leer;
+    }
+
+    // -----------------------
+    //  OK → ENVIAR A QUERY CONTROL
+    // -----------------------
+
+    pthread_mutex_lock(&contexto_global->mutex);
+    int query_id_final = contexto_global->tarea_actual->Id;
+    pthread_mutex_unlock(&contexto_global->mutex);
+
+    log_debug(worker_logger,
+              "READ: Contenido leído (%d bytes): '%.*s'",
+              tamanio_lectura, tamanio_lectura, buffer_lectura);
+
+    log_info(worker_logger,
+             "## Query %d: - Instrucción realizada: READ %s %d %d bytes",
+             query_id_final, file_tag, dir_base, tamanio_lectura);
+
+    enviar_notificacion_read(file_tag, buffer_lectura, tamanio_lectura);
+
+    free(buffer_lectura);
+    string_array_destroy(parts);
+    return 0;
+
+    // -----------------------
+    //  ERROR
+    // -----------------------
+error_read:
+    if (buffer_lectura) free(buffer_lectura);
+    if (parts) string_array_destroy(parts);
+    return -1;
 }
+
 
 int handle_tag(char **tokens, int conexion_storage, t_log *worker_logger) {
     if (!tokens[1] || !tokens[2]) {
