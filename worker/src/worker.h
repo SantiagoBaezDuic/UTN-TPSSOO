@@ -58,4 +58,6 @@ int flush_file_tag(char* file_tag, int conexion_storage, t_log* logger);
 
 static int command_from_string(const char *s);
 
+
+
 #endif /* WORKER_H_ */

@@ -26,6 +26,9 @@ t_log *worker_logger = NULL;
 
 t_contexto_ejecucion *contexto_global = NULL;
 
+pthread_mutex_t mutex_paginas_en_memoria = PTHREAD_MUTEX_INITIALIZER; 
+pthread_mutex_t mutex_tablas_paginas = PTHREAD_MUTEX_INITIALIZER; 
+
 void iniciar_config_storage(char* ruta_config)
 {
     worker_config = config_create(ruta_config);
@@ -517,7 +520,9 @@ int handle_write(char **tokens, int conexion_storage, t_log *worker_logger) {
             
             if (marco == -1) {
                 // ✅ Memoria llena: seleccionar víctima
+                pthread_mutex_lock(&mutex_tablas_paginas); 
                 entrada_pagina_t* victima = seleccionar_victima(replacement_algorithm);
+                pthread_mutex_unlock(&mutex_tablas_paginas); 
                 
                 if (victima) {
 
@@ -635,7 +640,9 @@ int handle_write(char **tokens, int conexion_storage, t_log *worker_logger) {
             pagina = crear_entrada_pagina(numero_pagina, marco, file_tag);
             t_list* tabla = obtener_tabla(file_tag);
             list_add(tabla, pagina);
+            pthread_mutex_lock(&mutex_paginas_en_memoria);
             list_add(paginas_en_memoria, pagina);
+            pthread_mutex_unlock(&mutex_paginas_en_memoria);
 
             // ✅ Log obligatorio: Bloque ingresado en Memoria
             log_info(worker_logger, "Query %d: - Memoria Add - File: %s - Tag: %s - Pagina: %d - Marco: %d",
@@ -892,7 +899,9 @@ int handle_read(char **tokens, int conexion_storage, t_log *worker_logger) {
 
             int marco = obtener_marco_libre(memoria_worker);
             if (marco == -1) {
+                pthread_mutex_lock(&mutex_tablas_paginas);
                 entrada_pagina_t* victima = seleccionar_victima(replacement_algorithm);
+                pthread_mutex_unlock(&mutex_tablas_paginas);
 
                 if (!victima) {
                     log_error(worker_logger, "READ: No hay marcos libres ni víctima para reemplazar");
@@ -966,7 +975,10 @@ int handle_read(char **tokens, int conexion_storage, t_log *worker_logger) {
             }
 
             list_add(tabla, pagina);
+
+            pthread_mutex_lock(&mutex_paginas_en_memoria);
             list_add(paginas_en_memoria, pagina);
+            pthread_mutex_unlock(&mutex_paginas_en_memoria);
         }
 
         // -----------------------

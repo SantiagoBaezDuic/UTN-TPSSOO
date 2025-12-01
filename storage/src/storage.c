@@ -53,6 +53,7 @@ int codigo_error = 500;
 int cantidad_workers_conectados = 0;
 int worker_id_counter = 0;
 pthread_mutex_t mutex_workers_storage = PTHREAD_MUTEX_INITIALIZER;
+pthread_mutex_t mutex_bitmap = PTHREAD_MUTEX_INITIALIZER;
 
 
 void crear_superblock();
@@ -881,8 +882,10 @@ void *atender_truncate(void *arg)
 
             // liberar físico si corresponde
             if (bloque_fisico != 0) {
+                pthread_mutex_lock(&mutex_bitmap);
                 bitarray_clean_bit(bitmap, bloque_fisico);
                 msync(bitmap_mmap_ptr, bitmap_bytes, MS_SYNC);
+                pthread_mutex_unlock(&mutex_bitmap);
                 log_info(logger, "##%d - Bloque Físico Liberado - Número de Bloque: %d",
                          query_id, bloque_fisico);
             }
@@ -914,8 +917,10 @@ int reservar_bloque_fisico_libre(int query_id, t_log *logger) {
     // Bloque 0 reservado para initial_file:BASE
     for (int i = 1; i < cantidad_bloques; i++) {
         if (!bitarray_test_bit(bitmap, i)) {
+            pthread_mutex_lock(&mutex_bitmap);
             bitarray_set_bit(bitmap, i);
             msync(bitmap_mmap_ptr, bitmap_bytes, MS_SYNC);
+            pthread_mutex_unlock(&mutex_bitmap);
 
             log_info(storage_logger,
                      "##%d - Bloque Físico Reservado - Número de Bloque: %d",
@@ -1899,8 +1904,10 @@ void *atender_commit(void *arg)
                 bloques_editables[i] = strdup(buff);
 
                 if (!bloque_fisico_sigue_usado_por_otro(fis, nombre, tag) && fis != 0) {
+                    pthread_mutex_lock(&mutex_bitmap);
                     bitarray_clean_bit(bitmap, fis);
                     msync(bitmap_mmap_ptr, bitmap_bytes, MS_SYNC);
+                    pthread_mutex_unlock(&mutex_bitmap);
                     //log_bloque_liberado(logger, query_id, fis);
                     log_info(logger, "##%d - Bloque Físico Liberado - Número de Bloque: %d", query_id, fis);
                 }
@@ -2356,8 +2363,10 @@ void *atender_delete(void *arg)
 
         // Si st_nlink == 1, sólo lo referencia el propio archivo físico
         if (st.st_nlink == 1 && bloque_fisico != 0) {
+            pthread_mutex_lock(&mutex_bitmap);
             bitarray_clean_bit(bitmap, bloque_fisico);
             msync(bitmap_mmap_ptr, bitmap_bytes, MS_SYNC);
+            pthread_mutex_unlock(&mutex_bitmap);
             log_info(logger,
                      "##%d - Bloque Físico Liberado - Número de Bloque: %d",
                      query_id, bloque_fisico);
