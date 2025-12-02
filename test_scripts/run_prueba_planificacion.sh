@@ -125,13 +125,16 @@ run_fifo_phase() {
 
     msg_info "  - FIFO_1 (PRIO=4)"
     ./bin/query_control query_control.config "FIFO_1" 4 &
-
+    sleep 0.1
+    
     msg_info "  - FIFO_2 (PRIO=3)"
     ./bin/query_control query_control.config "FIFO_2" 3 &
-
+    sleep 0.1
+    
     msg_info "  - FIFO_3 (PRIO=5)"
     ./bin/query_control query_control.config "FIFO_3" 5 &
-
+    sleep 0.1
+    
     msg_info "  - FIFO_4 (PRIO=1)"
     ./bin/query_control query_control.config "FIFO_4" 1
 
@@ -150,13 +153,16 @@ run_aging_phase() {
 
     msg_info "  - AGING_1 (PRIO=4)"
     ./bin/query_control query_control.config "AGING_1" 4 &
-
+    sleep 0.1
+    
     msg_info "  - AGING_2 (PRIO=3)"
     ./bin/query_control query_control.config "AGING_2" 3 &
-
+    sleep 0.1
+    
     msg_info "  - AGING_3 (PRIO=5)"
     ./bin/query_control query_control.config "AGING_3" 5 &
-
+    sleep 0.1
+    
     msg_info "  - AGING_4 (PRIO=1)"
     ./bin/query_control query_control.config "AGING_4" 1
 

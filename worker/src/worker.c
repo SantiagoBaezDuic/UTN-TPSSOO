@@ -268,6 +268,10 @@ int main(int argc, char *argv[])
             break;
         }
 
+        case DESALOJO:
+        log_debug(worker_logger, "Se intentó desalojar un worker que no estaba en ejecución.");
+        break;
+
         default:
             log_warning(worker_logger, "Código de operación desconocido: %d", cod_op);
             break;
