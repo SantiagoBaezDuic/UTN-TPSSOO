@@ -105,6 +105,8 @@ int main(int argc, char *argv[])
     int handshake = 1;
     int cod_op_bloque = TAM_BLOQUE;
 
+    signal(SIGPIPE, SIG_IGN);
+
     iniciar_config_storage(argv[1]);
     leer_config();
     iniciar_logger_storage();
@@ -194,6 +196,7 @@ int main(int argc, char *argv[])
             pthread_mutex_lock(&contexto_global->mutex);
             contexto_global->tarea_actual = tarea;
             contexto_global->ejecutando = true;
+            contexto_global->desalojo_pendiente = false;
             contexto_global->end_success = false;
             contexto_global->end_error = false;
             
@@ -1347,7 +1350,7 @@ bool debe_continuar_ejecutando()
 void solicitar_desalojo()
 {
     pthread_mutex_lock(&contexto_global->mutex);
-    contexto_global->ejecutando = false;
+    contexto_global->desalojo_pendiente = true;
     pthread_mutex_unlock(&contexto_global->mutex);
     log_debug(worker_logger, "Desalojo solicitado en PC: %d", contexto_global->program_counter);
 }
@@ -1488,18 +1491,18 @@ void *hilo_escucha_master(void *arg)
             log_info(worker_logger, "## Query %d: Desalojada por pedido del Master", obtener_query_id());
             solicitar_desalojo();
             
-            // ✅ Cancelar el hilo ejecutor si está bloqueado en recv()
-            pthread_mutex_lock(&contexto_global->mutex);
-            pthread_t ejecutor = contexto_global->thread_ejecutor;
-            pthread_mutex_unlock(&contexto_global->mutex);
+            // Esperamos a que termine naturalmente hilo ejecutor de procesar la instrucción actual, no lo cortamos
+            // pthread_mutex_lock(&contexto_global->mutex);
+            // pthread_t ejecutor = contexto_global->thread_ejecutor;
+            // pthread_mutex_unlock(&contexto_global->mutex);
             
-            if (ejecutor != 0) {
-                pthread_cancel(ejecutor);
-                log_debug(worker_logger, "🔴 Hilo ejecutor cancelado");
-            }
+            // if (ejecutor != 0) {
+            //     pthread_cancel(ejecutor);
+            //     log_debug(worker_logger, "🔴 Hilo ejecutor cancelado");
+            // }
             
             // ✅ Enviar respuesta de desalojo INMEDIATAMENTE desde el hilo de escucha
-            enviar_respuesta_desalojo();
+            // enviar_respuesta_desalojo();
             log_debug(worker_logger, "🔚 Hilo de escucha terminando por desalojo");
             return NULL;  // ✅ Terminar el hilo después de desalojar
 
@@ -1692,6 +1695,24 @@ void *hilo_ejecutor(void *arg)
         }
 
         string_array_destroy(tokens);
+
+        pthread_mutex_lock(&contexto_global->mutex);
+        bool hay_desalojo = contexto_global->desalojo_pendiente;
+        int query_id = contexto_global->tarea_actual;
+        int pc_actual = contexto_global->program_counter;
+        pthread_mutex_unlock(&contexto_global->mutex);
+
+        if (hay_desalojo) {
+            log_debug(worker_logger, "## Query %d: Desalojada después de completar instrucción en PC=%d", query_id, pc_actual);
+            pthread_mutex_lock(&contexto_global->mutex);
+            contexto_global->desalojo_pendiente = false;
+            contexto_global->ejecutando = false;
+            pthread_mutex_unlock(&contexto_global->mutex);
+
+            enviar_respuesta_desalojo();
+
+            goto finalizar_ejecucion;  // Salir sin marcar error
+        }
 
         // ✅ -2 significa desalojo durante la operación, no es un error real
         if (result == -2) {

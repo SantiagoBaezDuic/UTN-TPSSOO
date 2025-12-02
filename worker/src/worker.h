@@ -21,6 +21,7 @@ extern t_memoria *memoria_worker;
 typedef struct {
     pthread_mutex_t mutex;
     bool ejecutando;
+    bool desalojo_pendiente;
     bool end_success;
     bool end_error;
     bool master_desconectado;   // ✅ Para señalizar al main loop que Master cayó
