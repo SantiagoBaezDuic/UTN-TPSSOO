@@ -1434,11 +1434,12 @@ void *atender_read(void *arg)
     // Enviar siempre TAMANIO_BLOQUE bytes
     
 
-    free(buffer);
+    
     config_destroy(metadata);
 
 finalizar:
     send(fd_cliente, buffer, TAMANIO_BLOQUE, 0);
+    free(buffer);
     if (parts) string_array_destroy(parts);
     free(file_tag);
     free(data);

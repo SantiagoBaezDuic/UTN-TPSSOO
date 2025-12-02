@@ -942,6 +942,8 @@ int handle_read(char **tokens, int conexion_storage, t_log *worker_logger) {
             int resultado;
             int recv_bytes = recv(conexion_storage, &resultado, sizeof(int), MSG_WAITALL);
 
+            log_info(worker_logger, "Resultado obtenido %d", resultado);
+
             if (recv_bytes <= 0) {
                 log_error(worker_logger, "READ: Storage desconectado (recv resultado)");
                 goto error_read;
