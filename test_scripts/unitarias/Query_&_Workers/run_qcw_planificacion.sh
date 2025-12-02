@@ -149,8 +149,12 @@ run_fifo_phase() {
 
     msg_info "  - FIFO_4 (PRIO=1)"
     ./bin/query_control query_control.config "FIFO_4" 1
+    finalizar
+    
+}
 
-    msg_info "[QUERIES FIFO] Las 4 queries FIFO terminaron."
+finalizar() {
+    msg_action "finalizar: Deteniendo workers..."
     stop_workers
 }
 
@@ -183,7 +187,7 @@ run_aging_phase() {
     ./bin/query_control query_control.config "AGING_4" 1
 
     msg_info "[QUERIES AGING] Las 4 queries AGING terminaron."
-    stop_workers
+    finalizar
 }
 
 kill_processes_before_start() {

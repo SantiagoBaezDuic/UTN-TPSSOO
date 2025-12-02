@@ -128,9 +128,7 @@ fase_memoria_worker_1() {
     cd "$QC_DIR" || exit 1
     sleep 1
     ./bin/query_control query_control.config "MEMORIA_WORKER" 0
-    msg_info "[QUERY] MEMORIA_WORKER finalizó."
-
-    stop_worker
+    finalizar
 }
 
 fase_memoria_worker_2() {
@@ -145,7 +143,12 @@ fase_memoria_worker_2() {
     cd "$QC_DIR" || exit 1
     sleep 1
     ./bin/query_control query_control.config "MEMORIA_WORKER_2" 0
-    msg_info "[QUERY] MEMORIA_WORKER_2 finalizó."
+    finalizar
+}
+
+finalizar() {
+    msg_action "finalizar la etapa. Presioná ENTER para continuar... "
+
     stop_worker
 }
 
