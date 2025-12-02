@@ -965,26 +965,18 @@ void *atender_truncate(void *arg)
             if (bloque_fisico != 0 &&
                 !bloque_fisico_sigue_usado_por_otro(bloque_fisico, nombre, tag)) {
 
-<<<<<<< Updated upstream
-            // liberar físico si corresponde
-            if (bloque_fisico != 0) {
-                pthread_mutex_lock(&mutex_bitmap);
-                bitarray_clean_bit(bitmap, bloque_fisico);
-                msync(bitmap_mmap_ptr, bitmap_bytes, MS_SYNC);
-                pthread_mutex_unlock(&mutex_bitmap);
-                log_info(logger, "##%d - Bloque Físico Liberado - Número de Bloque: %d",
-=======
-                bitarray_clean_bit(bitmap, bloque_fisico);
-                msync(bitmap_mmap_ptr, bitmap_bytes, MS_SYNC);
-
-                log_info(logger,
-                         "##%d - Bloque Físico Liberado - Número de Bloque: %d",
->>>>>>> Stashed changes
-                         query_id, bloque_fisico);
+                // liberar físico si corresponde
+                if (bloque_fisico != 0) {
+                    pthread_mutex_lock(&mutex_bitmap);
+                    bitarray_clean_bit(bitmap, bloque_fisico);
+                    msync(bitmap_mmap_ptr, bitmap_bytes, MS_SYNC);
+                    pthread_mutex_unlock(&mutex_bitmap);
+                    log_info(logger, "##%d - Bloque Físico Liberado - Número de Bloque: %d",
+                            query_id, bloque_fisico);
+                }
             }
         }
     }
-
     // ====== 6. Reescribir metadata (tamaño + blocks) ======
     escribir_metadata_truncate(
         path_metadata,
@@ -1440,12 +1432,13 @@ void *atender_read(void *arg)
     send(fd_cliente, &resultado, sizeof(int), 0);
 
     // Enviar siempre TAMANIO_BLOQUE bytes
-    send(fd_cliente, buffer, TAMANIO_BLOQUE, 0);
+    
 
     free(buffer);
     config_destroy(metadata);
 
 finalizar:
+    send(fd_cliente, buffer, TAMANIO_BLOQUE, 0);
     if (parts) string_array_destroy(parts);
     free(file_tag);
     free(data);
