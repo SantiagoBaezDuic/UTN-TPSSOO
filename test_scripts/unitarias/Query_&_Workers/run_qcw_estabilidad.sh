@@ -92,6 +92,7 @@ start_workers_34() {
 }
 
 stop_workers_12() {
+    read -rp "Cuando termien tocar ENTER" _
     echo "[STEP 4] Finalizando worker1 y worker2..."
 
     if [[ -n "$WORKER1_PID" ]]; then

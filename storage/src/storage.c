@@ -14,7 +14,6 @@
 #include <stdbool.h>
 #include <commons/string.h>
 #include <errno.h>
-//#include <openssl/md5.h>
 #include <commons/crypto.h>
 
 #define HASH_HEX_LENGTH 32
@@ -64,6 +63,15 @@ void crear_physical_blocks();
 void crear_dir_files();
 int leer_superblock();
 
+pthread_mutex_t mutex_create = PTHREAD_MUTEX_INITIALIZER;
+pthread_mutex_t mutex_truncate = PTHREAD_MUTEX_INITIALIZER;
+pthread_mutex_t mutex_write = PTHREAD_MUTEX_INITIALIZER;
+pthread_mutex_t mutex_read = PTHREAD_MUTEX_INITIALIZER;
+pthread_mutex_t mutex_tag = PTHREAD_MUTEX_INITIALIZER;
+pthread_mutex_t mutex_commit = PTHREAD_MUTEX_INITIALIZER;
+pthread_mutex_t mutex_flush = PTHREAD_MUTEX_INITIALIZER;
+pthread_mutex_t mutex_delete = PTHREAD_MUTEX_INITIALIZER;
+pthread_mutex_t mutex_end = PTHREAD_MUTEX_INITIALIZER;
 
 void iniciar_config_storage(char* ruta_config)
 {
@@ -753,51 +761,47 @@ static bool bloque_fisico_sigue_usado_por_otro(int bloque_fisico,
     return false;
 }
 
-void escribir_metadata_truncate(const char *path_metadata,
-                                int nuevo_tamano,
-                                int *bloques_int,
-                                int bloques_nuevos)
-{
-    // 1) Leer el ESTADO actual (si existe metadata previa)
-    char estado_actual[64] = "WORK_IN_PROGRESS";  // valor por defecto
+void escribir_metadata_truncate(
+    const char *path_metadata,
+    int nuevo_tamano,
+    int *bloques_int,
+    int cant_bloques
+) {
+    // Reabrimos la metadata y la leemos para conservar el ESTADO actual
+    t_config *metadata_vieja = config_create(path_metadata);
+    const char *estado = "WORK_IN_PROGRESS";
 
-    t_config *old = config_create((char *)path_metadata);
-    if (old) {
-        char *estado_cfg = config_get_string_value(old, "ESTADO");
+    if (metadata_vieja) {
+        char *estado_cfg = config_get_string_value(metadata_vieja, "ESTADO");
         if (estado_cfg != NULL) {
-            // copiamos en un buffer propio para no depender de t_config
-            snprintf(estado_actual, sizeof(estado_actual), "%s", estado_cfg);
+            estado = estado_cfg;
         }
-        config_destroy(old);
     }
 
-    // 2) Abrir metadata.config para reescribirlo completo
-    int fd = open(path_metadata, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    int fd = open(path_metadata, O_WRONLY | O_TRUNC);
     if (fd == -1) {
-        perror("escribir_metadata_truncate: open");
+        // Si falla, al menos logueá en otro lado
+        if (metadata_vieja) config_destroy(metadata_vieja);
         return;
     }
 
-    // 3) Escribir TAMAÑO y ESTADO
+    // TAMAÑO
     dprintf(fd, "TAMAÑO=%d\n", nuevo_tamano);
-    dprintf(fd, "ESTADO=%s\n", estado_actual);
 
-    // 4) Escribir BLOCKS=[...]
+    // ESTADO
+    dprintf(fd, "ESTADO=%s\n", estado);
+
+    // BLOCKS
     dprintf(fd, "BLOCKS=[");
-
-    if (bloques_nuevos > 0 && bloques_int != NULL) {
-        for (int i = 0; i < bloques_nuevos; i++) {
-            dprintf(fd, "%d", bloques_int[i]);
-            if (i < bloques_nuevos - 1) {
-                dprintf(fd, ",");
-            }
-        }
+    for (int i = 0; i < cant_bloques; i++) {
+        dprintf(fd, "%d", bloques_int[i]);
+        if (i < cant_bloques - 1)
+            dprintf(fd, ",");
     }
-
     dprintf(fd, "]\n");
 
-    fsync(fd);
     close(fd);
+    if (metadata_vieja) config_destroy(metadata_vieja);
 }
 
 void *atender_truncate(void *arg)
@@ -810,30 +814,63 @@ void *atender_truncate(void *arg)
 
     // ====== 1. Recibir paquete ======
     int buffer_size;
-    recv(fd_cliente, &buffer_size, sizeof(int), MSG_WAITALL);
+    if (recv(fd_cliente, &buffer_size, sizeof(int), MSG_WAITALL) <= 0) {
+        log_error(logger, "TRUNCATE: error recibiendo buffer_size");
+        free(data);
+        return NULL;
+    }
 
     void *buffer = malloc(buffer_size);
-    recv(fd_cliente, buffer, buffer_size, MSG_WAITALL);
+    if (!buffer) {
+        log_error(logger, "TRUNCATE: sin memoria para buffer");
+        free(data);
+        return NULL;
+    }
+
+    if (recv(fd_cliente, buffer, buffer_size, MSG_WAITALL) <= 0) {
+        log_error(logger, "TRUNCATE: error recibiendo buffer");
+        free(buffer);
+        free(data);
+        return NULL;
+    }
 
     int desp = 0;
 
-    int len_qid; memcpy(&len_qid, buffer+desp, 4); desp+=4;
-    int query_id; memcpy(&query_id, buffer+desp, 4); desp+=4;
+    int len_qid;     memcpy(&len_qid,     buffer+desp, 4); desp+=4;
+    int query_id;    memcpy(&query_id,    buffer+desp, 4); desp+=4;
 
     int len_file_tag; memcpy(&len_file_tag, buffer+desp, 4); desp+=4;
-
-    char *file_tag = malloc(len_file_tag+1);
+    char *file_tag = malloc(len_file_tag + 1);
+    if (!file_tag) {
+        log_error(logger, "TRUNCATE: sin memoria para file_tag");
+        free(buffer);
+        free(data);
+        return NULL;
+    }
     memcpy(file_tag, buffer+desp, len_file_tag);
     file_tag[len_file_tag] = '\0';
     desp += len_file_tag;
 
-    int len_size; memcpy(&len_size, buffer+desp, 4); desp+=4;
+    int len_size;    memcpy(&len_size,    buffer+desp, 4); desp+=4;
     int nuevo_tamano; memcpy(&nuevo_tamano, buffer+desp, 4);
+
+    log_debug(logger, "TRUNCATE: query_id=%d, file_tag=%s, nuevo_tamano=%d",
+              query_id, file_tag, nuevo_tamano);
 
     // ====== 2. Parsear nombre:tag ======
     char **parts = string_split(file_tag, ":");
+    if (!parts || !parts[0] || !parts[1]) {
+        log_error(logger, "TRUNCATE: formato inválido FILE:TAG");
+        if (parts) string_array_destroy(parts);
+        free(file_tag);
+        free(buffer);
+        send(fd_cliente, &codigo_error, sizeof(int), 0);
+        free(data);
+        return NULL;
+    }
+
     char *nombre = parts[0];
-    char *tag = parts[1];
+    char *tag    = parts[1];
 
     char path_metadata[512];
     snprintf(path_metadata, sizeof(path_metadata),
@@ -842,44 +879,93 @@ void *atender_truncate(void *arg)
 
     t_config *metadata = config_create(path_metadata);
     if (!metadata) {
-        log_error(logger, "TRUNCATE: no existe metadata");
-        send(fd_cliente, &codigo_error, 4, 0);
+        log_error(logger, "TRUNCATE: no existe metadata para %s:%s", nombre, tag);
+        send(fd_cliente, &codigo_error, sizeof(int), 0);
         goto end;
     }
 
     int tam_actual = config_get_int_value(metadata,"TAMAÑO");
     char **bloques = config_get_array_value(metadata,"BLOCKS");
-    int cant_bloques = contar_bloques(bloques);
 
-    int bloques_actuales = (tam_actual + TAMANIO_BLOQUE-1)/TAMANIO_BLOQUE;
-    int bloques_nuevos   = (nuevo_tamano + TAMANIO_BLOQUE-1)/TAMANIO_BLOQUE;
-
-    log_debug(logger, "TRUNCATE: actual=%d nuevos=%d", bloques_actuales, bloques_nuevos);
-
-    // ==== ARMAR VECTOR NUEVO DE BLOQUES ====
-    int *bloques_int = malloc(sizeof(int) * bloques_nuevos);
-
-    // copiar solo los bloques que siguen existiendo
-    for (int i = 0; i < bloques_nuevos; i++) {
-        if (i < cant_bloques)
-            bloques_int[i] = atoi(bloques[i]);
-        else
-            bloques_int[i] = 0; // caso raro, pero válido
+    int bloques_actuales = 0;
+    if (bloques != NULL) {
+        while (bloques[bloques_actuales]) bloques_actuales++;
     }
 
-    // ====== 3. Achicar ======
-    if (bloques_nuevos < cant_bloques) {
-        for (int i = cant_bloques-1; i >= bloques_nuevos; i--) {
+    int bloques_nuevos = (nuevo_tamano + TAMANIO_BLOQUE - 1) / TAMANIO_BLOQUE;
+
+    log_debug(logger,
+              "TRUNCATE: tam_actual=%d, bloques_actuales=%d, bloques_nuevos=%d",
+              tam_actual, bloques_actuales, bloques_nuevos);
+
+    // ==== 3. Armar vector nuevo de bloques ====
+    int *bloques_int = NULL;
+    if (bloques_nuevos > 0) {
+        bloques_int = malloc(sizeof(int) * bloques_nuevos);
+        if (!bloques_int) {
+            log_error(logger, "TRUNCATE: sin memoria para bloques_int");
+            config_destroy(metadata);
+            send(fd_cliente, &codigo_error, sizeof(int), 0);
+            goto end;
+        }
+
+        // copiar los bloques que siguen existiendo
+        int hasta = (bloques_actuales < bloques_nuevos)
+                        ? bloques_actuales
+                        : bloques_nuevos;
+
+        for (int i = 0; i < hasta; i++) {
+            bloques_int[i] = atoi(bloques[i]);
+        }
+        // inicializar el resto (si agrandamos)
+        for (int i = hasta; i < bloques_nuevos; i++) {
+            bloques_int[i] = 0;
+        }
+    }
+
+    // ====== 4. Agrandar (si hace falta) ======
+    if (bloques_nuevos > bloques_actuales) {
+
+        if (!asegurar_directorio_logical_blocks(nombre, tag, logger)) {
+            log_error(logger, "TRUNCATE: error asegurando logical_blocks");
+            if (bloques_int) free(bloques_int);
+            config_destroy(metadata);
+            send(fd_cliente, &codigo_error, sizeof(int), 0);
+            goto end;
+        }
+
+        for (int i = bloques_actuales; i < bloques_nuevos; i++) {
+            if (!crear_logical_block_a_block0(nombre, tag, i, logger)) {
+                log_error(logger, "TRUNCATE: error creando logical_block %d -> block0", i);
+                if (bloques_int) free(bloques_int);
+                config_destroy(metadata);
+                send(fd_cliente, &codigo_error, sizeof(int), 0);
+                goto end;
+            }
+            bloques_int[i] = 0;   // todos apuntan inicialmente a block0
+        }
+    }
+
+    // ====== 5. Achicar (si hace falta) ======
+    if (bloques_nuevos < bloques_actuales) {
+
+        for (int i = bloques_actuales - 1; i >= bloques_nuevos; i--) {
 
             int bloque_fisico = atoi(bloques[i]);
 
-            // borrar lógico
             char path_logical[512];
             snprintf(path_logical,sizeof(path_logical),
                 "%s/files/%s/%s/logical_blocks/%06d.dat",
-                punto_montaje,nombre,tag,i);
-            unlink(path_logical);
+                punto_montaje, nombre, tag, i);
 
+            unlink(path_logical);
+            log_debug(logger, "TRUNCATE: logical_block eliminado %s", path_logical);
+
+            // Si el bloque físico ya no lo usa nadie más, lo libero
+            if (bloque_fisico != 0 &&
+                !bloque_fisico_sigue_usado_por_otro(bloque_fisico, nombre, tag)) {
+
+<<<<<<< Updated upstream
             // liberar físico si corresponde
             if (bloque_fisico != 0) {
                 pthread_mutex_lock(&mutex_bitmap);
@@ -887,29 +973,42 @@ void *atender_truncate(void *arg)
                 msync(bitmap_mmap_ptr, bitmap_bytes, MS_SYNC);
                 pthread_mutex_unlock(&mutex_bitmap);
                 log_info(logger, "##%d - Bloque Físico Liberado - Número de Bloque: %d",
+=======
+                bitarray_clean_bit(bitmap, bloque_fisico);
+                msync(bitmap_mmap_ptr, bitmap_bytes, MS_SYNC);
+
+                log_info(logger,
+                         "##%d - Bloque Físico Liberado - Número de Bloque: %d",
+>>>>>>> Stashed changes
                          query_id, bloque_fisico);
             }
         }
     }
 
-    // ====== 4. Reescribir metadata limpia ======
-    escribir_metadata_truncate(path_metadata, nuevo_tamano, bloques_int, bloques_nuevos);
+    // ====== 6. Reescribir metadata (tamaño + blocks) ======
+    escribir_metadata_truncate(
+        path_metadata,
+        nuevo_tamano,
+        bloques_int,
+        bloques_nuevos
+    );
 
     log_info(logger, "##%d - File Truncado %s:%s - Tamaño: %d",
              query_id, nombre, tag, nuevo_tamano);
 
-    send(fd_cliente, &codigo_success, 4, 0);
+    send(fd_cliente, &codigo_success, sizeof(int), 0);
+
+    if (bloques_int) free(bloques_int);
+    config_destroy(metadata);
 
 end:
-    if (bloques_int) free(bloques_int);
-    string_array_destroy(parts);
+    if (bloques)     string_array_destroy(bloques);
+    if (parts)       string_array_destroy(parts);
     free(file_tag);
     free(buffer);
     free(data);
     return NULL;
 }
-
-
 
 int reservar_bloque_fisico_libre(int query_id, t_log *logger) {
     int cantidad_bloques = FS_SIZE / TAMANIO_BLOQUE;
@@ -2541,17 +2640,51 @@ void *atender_worker_storage(void *arg)
 
         switch (cod_op)
         {
-        case 20: atender_create(handler_data);  break;
-        case 21: atender_truncate(handler_data); break;
-        case 22: atender_write(handler_data);    break;
-        case 23: atender_read(handler_data);     break;
-        case 24: atender_tag(handler_data);      break;
-        case 25: atender_commit(handler_data);   break;
-        case 26: atender_flush(handler_data);    break;
-        case 27: atender_delete(handler_data);   break;
+        case 20: {
+            pthread_mutex_lock(&mutex_create);
+            atender_create(handler_data);
+            pthread_mutex_unlock(&mutex_create);
+        }  break;
+        case 21: {
+            pthread_mutex_lock(&mutex_truncate);
+            atender_truncate(handler_data);
+            pthread_mutex_unlock(&mutex_truncate);
+        } break;
+        case 22: {
+            pthread_mutex_lock(&mutex_write);
+            atender_write(handler_data);
+            pthread_mutex_unlock(&mutex_write);
+        }    break;
+        case 23: {
+            pthread_mutex_lock(&mutex_read);
+            atender_read(handler_data);
+            pthread_mutex_unlock(&mutex_read);
+        }     break;
+        case 24: {
+            pthread_mutex_lock(&mutex_tag);
+            atender_tag(handler_data);
+            pthread_mutex_unlock(&mutex_tag);
+        }      break;
+        case 25: {
+            pthread_mutex_lock(&mutex_commit);
+            atender_commit(handler_data);
+            pthread_mutex_unlock(&mutex_commit);
+        }   break;
+        case 26: {
+            pthread_mutex_lock(&mutex_flush);
+            atender_flush(handler_data);
+            pthread_mutex_unlock(&mutex_flush);
+        }    break;
+        case 27: {
+            pthread_mutex_lock(&mutex_delete);
+            atender_delete(handler_data);
+            pthread_mutex_unlock(&mutex_delete);
+        }   break;
 
         case 28:
+            pthread_mutex_lock(&mutex_end);
             atender_end(handler_data);
+            pthread_mutex_unlock(&mutex_end);
             log_debug(logger, "Worker %d envió END, cerrando conexión", mi_worker_id);
             goto desconectar;
 

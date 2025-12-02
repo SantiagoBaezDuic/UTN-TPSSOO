@@ -58,6 +58,7 @@ start_worker() {
 }
 
 stop_worker() {
+    read -rp "Cuando termien tocar ENTER" _
     echo "[INFRA] Bajando worker..."
     if [[ -n "${WORKER_PID:-}" ]]; then
         kill "$WORKER_PID" 2>/dev/null || true

@@ -110,9 +110,6 @@ run_fifo_phase() {
     
     echo "  - FIFO_4 (PRIO=1)"
     ./bin/query_control query_control.config "FIFO_4" 1
-
-    echo "[QUERIES FIFO] Las 4 queries FIFO terminaron."
-    stop_workers
 }
 
 run_aging_phase() {
@@ -145,9 +142,6 @@ run_aging_phase() {
     
     echo "  - AGING_4 (PRIO=1)"
     ./bin/query_control query_control.config "AGING_4" 1
-
-    echo "[QUERIES AGING] Las 4 queries AGING terminaron."
-    stop_workers
 }
 
 kill_processes_before_start() {
@@ -159,6 +153,12 @@ kill_processes_before_start() {
     echo "[CLEANUP] Procesos previos matados."
 }
 
+finalizacion_querys(){
+    read -rp "Cuando terminen todos, tocar ENTER" _
+    echo "[QUERIES] Las 4 queries terminaron."
+    stop_workers
+}
+
 # ----------------- main -----------------
 
 kill_processes_before_start
@@ -168,6 +168,9 @@ echo "[INFO] MASTER:  ${MASTER_IP}:${MASTER_PORT}"
 echo "[INFO] STORAGE: ${STORAGE_IP}:${STORAGE_PORT}"
 
 run_fifo_phase
+finalizacion_querys
+
 run_aging_phase
+finalizacion_querys
 
 echo "===== FIN PRUEBA 1 - WORKERS + QUERY CONTROL ====="
