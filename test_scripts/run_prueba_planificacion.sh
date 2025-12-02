@@ -123,20 +123,31 @@ run_fifo_phase() {
     msg_info "[QUERIES FIFO] Ejecutando 4 Query Control en orden..."
     cd "$QC_DIR" || return 1
 
+    local qc_pids=()
+
     msg_info "  - FIFO_1 (PRIO=4)"
     ./bin/query_control query_control.config "FIFO_1" 4 &
+    qc_pids+=("$!")
     sleep 0.1
-    
+
     msg_info "  - FIFO_2 (PRIO=3)"
     ./bin/query_control query_control.config "FIFO_2" 3 &
+    qc_pids+=("$!")
     sleep 0.1
-    
+
     msg_info "  - FIFO_3 (PRIO=5)"
     ./bin/query_control query_control.config "FIFO_3" 5 &
+    qc_pids+=("$!")
     sleep 0.1
-    
+
     msg_info "  - FIFO_4 (PRIO=1)"
-    ./bin/query_control query_control.config "FIFO_4" 1
+    ./bin/query_control query_control.config "FIFO_4" 1 &
+    qc_pids+=("$!")
+
+    # Esperar a que todas las queries terminen
+    for pid in "${qc_pids[@]}"; do
+        wait "$pid"
+    done
 
     msg_info "[QUERIES FIFO] Las 4 queries FIFO terminaron."
 
@@ -151,20 +162,31 @@ run_aging_phase() {
     msg_info "[QUERIES AGING] Ejecutando 4 Query Control en orden..."
     cd "$QC_DIR" || return 1
 
+    local qc_pids=()
+
     msg_info "  - AGING_1 (PRIO=4)"
     ./bin/query_control query_control.config "AGING_1" 4 &
+    qc_pids+=("$!")
     sleep 0.1
-    
+
     msg_info "  - AGING_2 (PRIO=3)"
     ./bin/query_control query_control.config "AGING_2" 3 &
+    qc_pids+=("$!")
     sleep 0.1
-    
+
     msg_info "  - AGING_3 (PRIO=5)"
     ./bin/query_control query_control.config "AGING_3" 5 &
+    qc_pids+=("$!")
     sleep 0.1
-    
+
     msg_info "  - AGING_4 (PRIO=1)"
-    ./bin/query_control query_control.config "AGING_4" 1
+    ./bin/query_control query_control.config "AGING_4" 1 &
+    qc_pids+=("$!")
+
+    # Esperar a que todas las queries terminen
+    for pid in "${qc_pids[@]}"; do
+        wait "$pid"
+    done
 
     msg_info "[QUERIES AGING] Las 4 queries AGING terminaron."
 

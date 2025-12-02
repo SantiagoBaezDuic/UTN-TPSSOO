@@ -1274,6 +1274,11 @@ void *atender_read(void *arg)
     int fd_cliente = data->socket_cliente;
     t_log *logger = data->logger;
 
+    char *buffer = NULL;
+    char **parts = NULL;
+    char *file_tag = NULL;
+    t_config *metadata = NULL;
+
     int query_id;
     if (recv(fd_cliente, &query_id, sizeof(int), MSG_WAITALL) <= 0) {
         log_debug(logger, "READ: Worker desconectado al recibir query_id");
@@ -1289,7 +1294,7 @@ void *atender_read(void *arg)
     }
 
     // Reservo +1 para garantizar terminación en '\0'
-    char *file_tag = malloc(len_file_tag + 1);
+    file_tag = malloc(len_file_tag + 1);
     if (!file_tag) {
         log_error(logger, "READ: sin memoria para file_tag");
         int resultado = -1;
@@ -1317,7 +1322,7 @@ void *atender_read(void *arg)
     log_debug(logger, "READ solicitado: %s - bloque lógico %d", file_tag, nro_bloque);
 
     // Parsear FILE:TAG
-    char **parts = string_split(file_tag, ":");
+    parts = string_split(file_tag, ":");
     if (!parts || !parts[0] || !parts[1]) {
         log_error(logger, "READ: Formato inválido en FILE:TAG");
 
@@ -1340,13 +1345,11 @@ void *atender_read(void *arg)
              "%s/files/%s/%s/metadata.config",
              punto_montaje, nombre, tag);
 
-    t_config *metadata = config_create(path_metadata);
+    metadata = config_create(path_metadata);
     if (!metadata) {
         log_error(logger, "READ: No se pudo abrir metadata de %s:%s", nombre, tag);
-
         int resultado = -1;
         send(fd_cliente, &resultado, sizeof(int), 0);
-
         goto finalizar;
     }
 
@@ -1393,7 +1396,7 @@ void *atender_read(void *arg)
         goto finalizar;
     }
 
-    char *buffer = malloc(TAMANIO_BLOQUE);
+    buffer = malloc(TAMANIO_BLOQUE);
     if (!buffer) {
         log_error(logger, "READ: No hay memoria para lectura de bloque");
 
@@ -1404,6 +1407,8 @@ void *atender_read(void *arg)
         config_destroy(metadata);
         goto finalizar;
     }
+
+    memset(buffer, 0, TAMANIO_BLOQUE);
 
     ssize_t bytes_read = read(fd, buffer, TAMANIO_BLOQUE);
     close(fd);
@@ -1431,17 +1436,15 @@ void *atender_read(void *arg)
     int resultado = 0;
     send(fd_cliente, &resultado, sizeof(int), 0);
 
-    // Enviar siempre TAMANIO_BLOQUE bytes
-    
-
+    // ✅ Enviar el buffer con los datos (SOLO en caso exitoso)
+    send(fd_cliente, buffer, TAMANIO_BLOQUE, 0);
     
     config_destroy(metadata);
 
 finalizar:
-    send(fd_cliente, buffer, TAMANIO_BLOQUE, 0);
-    free(buffer);
+    if (buffer) free(buffer);
     if (parts) string_array_destroy(parts);
-    free(file_tag);
+    if (file_tag) free(file_tag);
     free(data);
     return NULL;
 }
@@ -2851,6 +2854,7 @@ int main(int argc, char *argv[])
     iniciar_directorios_archivos();
 
     storage_server = iniciar_servidor(puerto_escucha);
+    log_info(storage_logger, "Servidor de Storage iniciado en el puerto %s", puerto_escucha);
 
     while (1)
     {
