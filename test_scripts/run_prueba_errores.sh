@@ -2,6 +2,23 @@
 set -u
 set -o pipefail
 
+# -------- colores --------
+
+RED="\e[1;31m"
+GREEN="\e[1;32m"
+YELLOW="\e[1;33m"
+BLUE="\e[1;34m"
+RESET="\e[0m"
+
+# -------- funciones de print coloreado --------
+
+msg_error()  { echo -e "${RED}[ERROR] $1${RESET}"; }
+msg_ok()     { echo -e "${GREEN}[OK] $1${RESET}"; }
+msg_warn()   { echo -e "${YELLOW}[WARN] $1${RESET}"; }
+msg_info()   { echo -e "${BLUE}[INFO] $1${RESET}"; }
+
+# -------- rutas --------
+
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 CONFIG_DIR="$ROOT/configs"
@@ -15,6 +32,36 @@ MASTER_PID=""
 STORAGE_PID=""
 WORKER_PID=""
 
+MASTER_LOG="$ROOT/master/master.log"
+STORAGE_LOG="$ROOT/storage/storage.log"
+WORKER_LOG="$ROOT/worker/worker.log"
+QUERY_LOG="$QC_DIR/query_control.log"
+
+# -------- manejo de logs --------
+
+CLEAN_LOGS=false
+
+for arg in "$@"; do
+    case "$arg" in
+        --clean-logs)
+            CLEAN_LOGS=true
+            ;;
+        --no-clean-logs)
+            CLEAN_LOGS=false
+            ;;
+    esac
+done
+
+if $CLEAN_LOGS; then
+    msg_info "Limpiando logs previos..."
+    rm -f "$MASTER_LOG"
+    rm -f "$STORAGE_LOG"
+    rm -f "$WORKER_LOG"
+    rm -f "$QUERY_LOG"
+else
+    msg_info "No se limpiarán los logs."
+fi
+
 # ---------- helpers infraestructura ----------
 
 start_infra() {
@@ -22,13 +69,13 @@ start_infra() {
 
     # MASTER
     echo "  - master  -> $(basename "$MASTER_CFG")"
-    cd "$ROOT/master"
+    cd "$ROOT/master" || return 1
     ./bin/master "$MASTER_CFG" &
     MASTER_PID=$!
 
     # STORAGE
     echo "  - storage -> $(basename "$STORAGE_CFG")"
-    cd "$ROOT/storage"
+    cd "$ROOT/storage" || return 1
     ./bin/storage "$STORAGE_CFG" &
     STORAGE_PID=$!
 
@@ -38,7 +85,7 @@ start_infra() {
     # WORKER
     echo "[INFRA] Iniciando worker..."
     echo "  - worker -> $(basename "$WORKER_CFG")"
-    cd "$ROOT/worker"
+    cd "$ROOT/worker" || return 1
     ./bin/worker "$WORKER_CFG" &
     WORKER_PID=$!
 
@@ -61,7 +108,7 @@ stop_infra() {
 run_queries_errores() {
     echo "[QUERIES] Ejecutando queries de errores con prioridad 1..."
 
-    cd "$QC_DIR"
+    cd "$QC_DIR" || return 1
     sleep 1   # pequeño delay para evitar race
 
     echo "  1) ESCRITURA_ARCHIVO_COMMITED"
@@ -91,6 +138,108 @@ kill_processes_before_start() {
     echo "[CLEANUP] Procesos previos matados."
 }
 
+scan_logs() {
+    msg_info "[SCAN_LOGS] Escaneando logs..."
+
+    # --------- master ---------
+
+    if grep -iq "error" "$MASTER_LOG"; then
+        msg_error "Se encontraron errores en el Master log."
+        grep -in "error" "$MASTER_LOG" | while IFS= read -r line; do
+        num=$(echo "$line" | cut -d: -f1)
+        txt=$(echo "$line" | cut -d: -f2-)
+        echo -e "${RED}[Linea $num] $txt${RESET}"
+        done
+    else
+        msg_ok "No se encontraron errores en el Master log."
+    fi
+
+    if grep -iq "warning" "$MASTER_LOG"; then
+        msg_warn "Se encontraron warnings en el Master log."
+        grep -in "warning" "$MASTER_LOG" | while IFS= read -r line; do
+        num=$(echo "$line" | cut -d: -f1)
+        txt=$(echo "$line" | cut -d: -f2-)
+        echo -e "${YELLOW}[Linea $num] $txt${RESET}"
+        done
+    else
+        msg_ok "No se encontraron warnings en el Master log."
+    fi
+
+    # --------- storage ---------
+
+    if grep -iq "error" "$STORAGE_LOG"; then
+        msg_error "Se encontraron errores en el Storage log."
+        grep -in "error" "$STORAGE_LOG" | while IFS= read -r line; do
+        num=$(echo "$line" | cut -d: -f1)
+        txt=$(echo "$line" | cut -d: -f2-)
+        echo -e "${RED}[Linea $num] $txt${RESET}"
+        done
+    else
+        msg_ok "No se encontraron errores en el Storage log."
+    fi
+
+    if grep -iq "warning" "$STORAGE_LOG"; then
+        msg_warn "Se encontraron warnings en el Storage log."
+        grep -in "warning" "$STORAGE_LOG" | while IFS= read -r line; do
+        num=$(echo "$line" | cut -d: -f1)
+        txt=$(echo "$line" | cut -d: -f2-)
+        echo -e "${YELLOW}[Linea $num] $txt${RESET}"
+        done
+    else
+        msg_ok "No se encontraron warnings en el Storage log."
+    fi
+
+    # --------- worker ---------
+
+    if grep -iq "error" "$WORKER_LOG"; then
+        msg_error "Se encontraron errores en el Worker log."
+        grep -in "error" "$WORKER_LOG" | while IFS= read -r line; do
+        num=$(echo "$line" | cut -d: -f1)
+        txt=$(echo "$line" | cut -d: -f2-)
+        echo -e "${RED}[Linea $num] $txt${RESET}"
+        done
+    else
+        msg_ok "No se encontraron errores en el Worker log."
+    fi
+
+    if grep -iq "warning" "$WORKER_LOG"; then
+        msg_warn "Se encontraron warnings en el Worker log."
+        grep -in "warning" "$WORKER_LOG" | while IFS= read -r line; do
+        num=$(echo "$line" | cut -d: -f1)
+        txt=$(echo "$line" | cut -d: -f2-)
+        echo -e "${YELLOW}[Linea $num] $txt${RESET}"
+        done
+    else
+        msg_ok "No se encontraron warnings en el Worker log."
+    fi
+
+    # --------- query control ---------
+
+    if grep -iq "error" "$QUERY_LOG"; then
+        msg_error "Se encontraron errores en el Query Control log."
+        grep -in "error" "$QUERY_LOG" | while IFS= read -r line; do
+        num=$(echo "$line" | cut -d: -f1)
+        txt=$(echo "$line" | cut -d: -f2-)
+        echo -e "${RED}[Linea $num] $txt${RESET}"
+        done
+    else
+        msg_ok "No se encontraron errores en el Query Control log."
+    fi
+
+    if grep -iq "warning" "$QUERY_LOG"; then
+        msg_warn "Se encontraron warnings en el Query Control log."
+        grep -in "warning" "$QUERY_LOG" | while IFS= read -r line; do
+        num=$(echo "$line" | cut -d: -f1)
+        txt=$(echo "$line" | cut -d: -f2-)
+        echo -e "${YELLOW}[Linea $num] $txt${RESET}"
+        done
+    else
+        msg_ok "No se encontraron warnings en el Query Control log."
+    fi
+
+    msg_info "Escaneo de logs terminado."
+}
+
 # ---------------- main ----------------
 
 kill_processes_before_start
@@ -99,3 +248,4 @@ start_infra
 run_queries_errores
 stop_infra
 echo "===== FIN PRUEBA 3 - ERRORES ====="
+scan_logs

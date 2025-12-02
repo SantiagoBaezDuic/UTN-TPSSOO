@@ -2,6 +2,23 @@
 set -u
 set -o pipefail
 
+# -------- colores --------
+
+RED="\e[1;31m"
+GREEN="\e[1;32m"
+YELLOW="\e[1;33m"
+BLUE="\e[1;34m"
+RESET="\e[0m"
+
+# -------- funciones de print coloreado --------
+
+msg_error()  { echo -e "${RED}[ERROR] $1${RESET}"; }
+msg_ok()     { echo -e "${GREEN}[OK] $1${RESET}"; }
+msg_warn()   { echo -e "${YELLOW}[WARN] $1${RESET}"; }
+msg_info()   { echo -e "${BLUE}[INFO] $1${RESET}"; }
+
+# -------- rutas --------
+
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 CONFIG_DIR="$ROOT/configs"
@@ -13,7 +30,41 @@ TEST_NUM=5
 # PIDs que necesitamos controlar
 WORKER1_PID=""
 WORKER2_PID=""
+WORKER3_PID=""
+WORKER4_PID=""
+WORKER5_PID=""
+WORKER6_PID=""
 QUERY_PIDS=()
+
+MASTER_LOG="$ROOT/master/master.log"
+STORAGE_LOG="$ROOT/storage/storage.log"
+WORKER_LOG="$ROOT/worker/worker.log"
+QUERY_LOG="$QC_DIR/query_control.log"
+
+# -------- manejo de logs --------
+
+CLEAN_LOGS=false
+
+for arg in "$@"; do
+    case "$arg" in
+        --clean-logs)
+            CLEAN_LOGS=true
+            ;;
+        --no-clean-logs)
+            CLEAN_LOGS=false
+            ;;
+    esac
+done
+
+if $CLEAN_LOGS; then
+    msg_info "Limpiando logs previos..."
+    rm -f "$MASTER_LOG"
+    rm -f "$STORAGE_LOG"
+    rm -f "$WORKER_LOG"
+    rm -f "$QUERY_LOG"
+else
+    msg_info "No se limpiarán los logs."
+fi
 
 # ----------------- helpers -----------------
 
@@ -25,12 +76,12 @@ random_sleep_30_60() {
 
 start_master_storage() {
     echo "  - storage -> storage${TEST_NUM}.config"
-    cd "$ROOT/storage"
+    cd "$ROOT/storage" || return 1
     ./bin/storage "$CONFIG_DIR/storage${TEST_NUM}.config" &
     STORAGE_PID=$!
 
     echo "  - master -> master${TEST_NUM}.config"
-    cd "$ROOT/master"
+    cd "$ROOT/master" || return 1
     ./bin/master "$CONFIG_DIR/master${TEST_NUM}.config" &
     MASTER_PID=$!
 
@@ -44,7 +95,7 @@ start_storage_master_workers12() {
     start_master_storage
 
     # WORKERS 1 y 2
-    cd "$ROOT/worker"
+    cd "$ROOT/worker" || return 1
     echo "  - worker1 -> worker${TEST_NUM}1.config"
     ./bin/worker "$CONFIG_DIR/worker${TEST_NUM}1.config" &
     WORKER1_PID=$!
@@ -59,13 +110,15 @@ start_storage_master_workers12() {
 start_workers_34() {
     echo "[STEP 3] Iniciando worker3 y worker4..."
 
-    cd "$ROOT/worker"
+    cd "$ROOT/worker" || return 1
 
     echo "  - worker3 -> worker${TEST_NUM}3.config"
     ./bin/worker "$CONFIG_DIR/worker${TEST_NUM}3.config" &
+    WORKER3_PID=$!
 
     echo "  - worker4 -> worker${TEST_NUM}4.config"
     ./bin/worker "$CONFIG_DIR/worker${TEST_NUM}4.config" &
+    WORKER4_PID=$!
 
     echo "[OK] worker3 y worker4 levantados."
 }
@@ -86,13 +139,15 @@ stop_workers_12() {
 start_workers_56() {
     echo "[STEP 5] Iniciando worker5 y worker6..."
 
-    cd "$ROOT/worker"
+    cd "$ROOT/worker" || return 1
 
     echo "  - worker5 -> worker${TEST_NUM}5.config"
     ./bin/worker "$CONFIG_DIR/worker${TEST_NUM}5.config" &
+    WORKER5_PID=$!
 
     echo "  - worker6 -> worker${TEST_NUM}6.config"
     ./bin/worker "$CONFIG_DIR/worker${TEST_NUM}6.config" &
+    WORKER6_PID=$!
 
     echo "[OK] worker5 y worker6 levantados."
 }
@@ -104,7 +159,7 @@ launch_aging_queries() {
     local PRIORIDAD=20
     local tipos=("AGING_1" "AGING_2" "AGING_3" "AGING_4")
 
-    cd "$QC_DIR"
+    cd "$QC_DIR" || return 1
 
     for tipo in "${tipos[@]}"; do
         echo "  - ${CANT_POR_TIPO} instancias de ${tipo} (prio=$PRIORIDAD)"
@@ -140,6 +195,120 @@ kill_processes_before_start() {
     echo "[CLEANUP] Procesos previos matados."
 }
 
+shutdown_infra() {
+	msg_info "[SHUTDOWN] Bajando master, storage y workers..."
+
+	for pid in "$WORKER1_PID" "$WORKER2_PID" "$WORKER3_PID" "$WORKER4_PID" "$WORKER5_PID" "$WORKER6_PID" "$MASTER_PID" "$STORAGE_PID"; do
+		if [[ -n "${pid}" ]]; then
+			kill "${pid}" 2>/dev/null || true
+		fi
+	done
+
+	msg_info "[SHUTDOWN] Módulos detenidos."
+}
+
+scan_logs() {
+    msg_info "[SCAN_LOGS] Escaneando logs..."
+
+    # --------- master ---------
+
+    if grep -iq "error" "$MASTER_LOG"; then
+        msg_error "Se encontraron errores en el Master log."
+        grep -in "error" "$MASTER_LOG" | while IFS= read -r line; do
+        num=$(echo "$line" | cut -d: -f1)
+        txt=$(echo "$line" | cut -d: -f2-)
+        echo -e "${RED}[Linea $num] $txt${RESET}"
+        done
+    else
+        msg_ok "No se encontraron errores en el Master log."
+    fi
+
+    if grep -iq "warning" "$MASTER_LOG"; then
+        msg_warn "Se encontraron warnings en el Master log."
+        grep -in "warning" "$MASTER_LOG" | while IFS= read -r line; do
+        num=$(echo "$line" | cut -d: -f1)
+        txt=$(echo "$line" | cut -d: -f2-)
+        echo -e "${YELLOW}[Linea $num] $txt${RESET}"
+        done
+    else
+        msg_ok "No se encontraron warnings en el Master log."
+    fi
+
+    # --------- storage ---------
+
+    if grep -iq "error" "$STORAGE_LOG"; then
+        msg_error "Se encontraron errores en el Storage log."
+        grep -in "error" "$STORAGE_LOG" | while IFS= read -r line; do
+        num=$(echo "$line" | cut -d: -f1)
+        txt=$(echo "$line" | cut -d: -f2-)
+        echo -e "${RED}[Linea $num] $txt${RESET}"
+        done
+    else
+        msg_ok "No se encontraron errores en el Storage log."
+    fi
+
+    if grep -iq "warning" "$STORAGE_LOG"; then
+        msg_warn "Se encontraron warnings en el Storage log."
+        grep -in "warning" "$STORAGE_LOG" | while IFS= read -r line; do
+        num=$(echo "$line" | cut -d: -f1)
+        txt=$(echo "$line" | cut -d: -f2-)
+        echo -e "${YELLOW}[Linea $num] $txt${RESET}"
+        done
+    else
+        msg_ok "No se encontraron warnings en el Storage log."
+    fi
+
+    # --------- worker ---------
+
+    if grep -iq "error" "$WORKER_LOG"; then
+        msg_error "Se encontraron errores en el Worker log."
+        grep -in "error" "$WORKER_LOG" | while IFS= read -r line; do
+        num=$(echo "$line" | cut -d: -f1)
+        txt=$(echo "$line" | cut -d: -f2-)
+        echo -e "${RED}[Linea $num] $txt${RESET}"
+        done
+    else
+        msg_ok "No se encontraron errores en el Worker log."
+    fi
+
+    if grep -iq "warning" "$WORKER_LOG"; then
+        msg_warn "Se encontraron warnings en el Worker log."
+        grep -in "warning" "$WORKER_LOG" | while IFS= read -r line; do
+        num=$(echo "$line" | cut -d: -f1)
+        txt=$(echo "$line" | cut -d: -f2-)
+        echo -e "${YELLOW}[Linea $num] $txt${RESET}"
+        done
+    else
+        msg_ok "No se encontraron warnings en el Worker log."
+    fi
+
+    # --------- query control ---------
+
+    if grep -iq "error" "$QUERY_LOG"; then
+        msg_error "Se encontraron errores en el Query Control log."
+        grep -in "error" "$QUERY_LOG" | while IFS= read -r line; do
+        num=$(echo "$line" | cut -d: -f1)
+        txt=$(echo "$line" | cut -d: -f2-)
+        echo -e "${RED}[Linea $num] $txt${RESET}"
+        done
+    else
+        msg_ok "No se encontraron errores en el Query Control log."
+    fi
+
+    if grep -iq "warning" "$QUERY_LOG"; then
+        msg_warn "Se encontraron warnings en el Query Control log."
+        grep -in "warning" "$QUERY_LOG" | while IFS= read -r line; do
+        num=$(echo "$line" | cut -d: -f1)
+        txt=$(echo "$line" | cut -d: -f2-)
+        echo -e "${YELLOW}[Linea $num] $txt${RESET}"
+        done
+    else
+        msg_ok "No se encontraron warnings en el Query Control log."
+    fi
+
+    msg_info "Escaneo de logs terminado."
+}
+
 # ----------------- main -----------------
 
 kill_processes_before_start
@@ -160,5 +329,7 @@ start_workers_56
 
 wait_for_queries
 
+shutdown_infra
 echo "===== FIN DE LA PRUEBA ====="
 echo "Recordá verificar waits activos y memory leaks."
+scan_logs
