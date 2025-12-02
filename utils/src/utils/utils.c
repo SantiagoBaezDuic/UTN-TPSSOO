@@ -949,8 +949,8 @@ void *desalojo_worker(void *arg)
     // ✅ Verificar periódicamente, no solo una vez
     while (1)
     {
-        if(data->tiempo_desalojo <= 0) {
-            usleep(10000); // Esperar 10ms si el tiempo de desalojo es 0 o negativo
+        if(data->tiempo_desalojo < 0) {
+            usleep(10000); // Esperar 10ms si el tiempo de desalojo es negativo
         } else {
             usleep(data->tiempo_desalojo * 1000);
         }
@@ -1023,7 +1023,7 @@ void *desalojo_worker(void *arg)
         
         pthread_mutex_unlock(&mutex_tareas);
         
-        if (tarea_mayor_prioridad)
+        if (tarea_mayor_prioridad && data->tiempo_desalojo != 0)
         {
             // ✅ VERIFICAR NUEVAMENTE si la tarea completó antes de enviar desalojo
             if (*data->tarea_completada)
@@ -1123,7 +1123,6 @@ void *algoritmo_fifo(t_attend_client_data *arg)
     pthread_t hilo_resultado;
     t_attend_client_data_result *resultado_data = malloc(sizeof(t_attend_client_data_result));
     CHECK_NULL(resultado_data, "malloc resultado fifo");
-
 
     resultado_data->socket_cliente = socket_worker;
     resultado_data->tarea = tarea;
