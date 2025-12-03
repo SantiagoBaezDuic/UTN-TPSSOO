@@ -670,6 +670,26 @@ void *recibir_resultado(void *arg)
             if (data->tarea_completada) {
                 *data->tarea_completada = true;
             }
+
+            // Notificar al QC de fallo en query por muerte de worker
+
+            int fd_query_control = data->tarea->fd_socket;
+            bool qc_desconectado = data->qc_desconectado && *data->qc_desconectado;
+
+            if (!qc_desconectado) {
+                int resp = reenviar_resultado_query(fd_query_control, MENSAJE, data->tarea);
+
+                if (resp == 0) {
+                    log_debug(data->logger, "Notificado al Query Control de la finalización de la Query %d por desconexión del Worker %d",
+                              data->tarea->Id, data->socket_cliente);
+                } else {
+                    log_debug(data->logger, "No se pudo notificar al Query Control de la finalización de la Query %d (posible desconexión)",
+                              data->tarea->Id);
+                }
+            } else {
+                log_debug(data->logger, "No se notifica al Query Control de la finalización de la Query %d porque ya está desconectado",
+                          data->tarea->Id);
+            }
             
             close(data->socket_cliente);
             liberar_tarea(data->tarea);
