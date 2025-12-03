@@ -111,18 +111,28 @@ run_queries_errores() {
     cd "$QC_DIR" || return 1
     sleep 1   # pequeño delay para evitar race
 
+    local qc_pids=()
+
     echo "  1) ESCRITURA_ARCHIVO_COMMITED"
-    ./bin/query_control query_control.config "ESCRITURA_ARCHIVO_COMMITED" 1
-
+    ./bin/query_control query_control.config "ESCRITURA_ARCHIVO_COMMITED" 1 &
+    qc_pids+=("$!")
+    
     echo "  2) FILE_EXISTENTE"
-    ./bin/query_control query_control.config "FILE_EXISTENTE" 1
-
+    ./bin/query_control query_control.config "FILE_EXISTENTE" 1 &
+    qc_pids+=("$!")
+    
     echo "  3) LECTURA_FUERA_DEL_LIMITE"
-    ./bin/query_control query_control.config "LECTURA_FUERA_DEL_LIMITE" 1
-
+    ./bin/query_control query_control.config "LECTURA_FUERA_DEL_LIMITE" 1 &
+    qc_pids+=("$!")
+    
     echo "  4) TAG_EXISTENTE"
     ./bin/query_control query_control.config "TAG_EXISTENTE" 1
+    qc_pids+=("$!")
 
+    for pid in "${qc_pids[@]}"; do
+	wait "$pid"
+    done
+    
     echo "[QUERIES] Todas las queries de error terminaron."
     echo "[INFO] Recordá verificar que cada una falle como corresponde."
 }

@@ -1698,7 +1698,7 @@ void *hilo_ejecutor(void *arg)
 
         pthread_mutex_lock(&contexto_global->mutex);
         bool hay_desalojo = contexto_global->desalojo_pendiente;
-        int query_id = contexto_global->tarea_actual;
+        int query_id = contexto_global->tarea_actual->Id;
         int pc_actual = contexto_global->program_counter;
         pthread_mutex_unlock(&contexto_global->mutex);
 

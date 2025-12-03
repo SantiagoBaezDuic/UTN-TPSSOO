@@ -57,8 +57,7 @@ int handle_end(char **tokens, int conexion_storage, t_log *worker_logger);
 
 int flush_file_tag(char* file_tag, int conexion_storage, t_log* logger);
 
-static int command_from_string(const char *s);
-
-
+void marcar_storage_desconectado(void);
+void marcar_master_desconectado(void);
 
 #endif /* WORKER_H_ */

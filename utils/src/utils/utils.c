@@ -821,7 +821,7 @@ void *recibir_resultado(void *arg)
         
         liberar_resultado = true;
     }
-    else if (cod_op == MENSAJE && !data->tarea_completada)
+    else if (cod_op == MENSAJE)
     {
         log_debug(data->logger, "Tarea ID %d finalizada con error", tarea_id);
         
