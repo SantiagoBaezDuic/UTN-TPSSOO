@@ -2,6 +2,8 @@
 set -u
 set -o pipefail
 
+SECONDS=0
+
 # -------- colores --------
 
 RED="\e[1;31m"
@@ -167,7 +169,6 @@ launch_aging_queries() {
         for ((i=1; i<=CANT_POR_TIPO; i++)); do
             ./bin/query_control query_control.config "$tipo" "$PRIORIDAD" &
             QUERY_PIDS+=($!)
-            sleep 0.05    # para no saturar todo junto
         done
     done
 
@@ -333,3 +334,5 @@ shutdown_infra
 echo "===== FIN DE LA PRUEBA ====="
 echo "Recordá verificar waits activos y memory leaks."
 scan_logs
+
+msg_info "Tiempo total de la prueba: ${GREEN}$((SECONDS / 60))mins, $((SECONDS % 60))segs${RESET}"

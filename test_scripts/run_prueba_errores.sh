@@ -2,6 +2,8 @@
 set -u
 set -o pipefail
 
+SECONDS=0
+
 # -------- colores --------
 
 RED="\e[1;31m"
@@ -259,3 +261,5 @@ run_queries_errores
 stop_infra
 echo "===== FIN PRUEBA 3 - ERRORES ====="
 scan_logs
+
+msg_info "Tiempo total de la prueba: ${GREEN}$((SECONDS / 60))mins, $((SECONDS % 60))segs${RESET}"

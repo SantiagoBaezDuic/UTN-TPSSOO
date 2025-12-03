@@ -2,6 +2,8 @@
 set -u
 set -o pipefail
 
+SECONDS=0
+
 # -------- colores --------
 
 RED="\e[1;31m"
@@ -111,21 +113,31 @@ run_queries_storage_iniciales() {
     # pequeño delay por las dudas
     sleep 1
 
+    local qc_pids=()
+
     echo "  1) STORAGE_1 (PRIO=0)"
     ./bin/query_control query_control.config "STORAGE_1" 0 &
+    qc_pids+=("$!")
     sleep 0.1
     
     echo "  2) STORAGE_2 (PRIO=2)"
     ./bin/query_control query_control.config "STORAGE_2" 2 &
+    qc_pids+=("$!")
     sleep 0.1
     
     echo "  3) STORAGE_3 (PRIO=4)"
     ./bin/query_control query_control.config "STORAGE_3" 4 &
+    qc_pids+=("$!")
     sleep 0.1
     
     echo "  4) STORAGE_4 (PRIO=6)"
-    ./bin/query_control query_control.config "STORAGE_4" 6
-
+    ./bin/query_control query_control.config "STORAGE_4" 6 &
+    qc_pids+=("$!")
+    
+    for pid in "${qc_pids[@]}"; do
+	wait "$pid"
+    done
+    
     echo "[QUERIES] Las 4 queries STORAGE_1..4 terminaron."
 }
 
@@ -139,8 +151,11 @@ run_query_storage_5() {
     read -rp "Cuando termines de revisar el FS, presioná ENTER para ejecutar STORAGE_5... "
 
     echo "[QUERIES] Ejecutando STORAGE_5 (PRIO=${PRIO_STORAGE_5})..."
+    local qc_pid="$!"
     ./bin/query_control query_control.config "STORAGE_5" "${PRIO_STORAGE_5}"
 
+    wait "$qc_pid"
+    
     echo "[QUERIES] STORAGE_5 finalizó. Volvé a validar el estado del FS."
 }
 
@@ -267,3 +282,5 @@ run_query_storage_5
 stop_infra
 echo "===== FIN PRUEBA 4 - STORAGE ====="
 scan_logs
+
+msg_info "Tiempo total de la prueba: ${GREEN}$((SECONDS / 60))mins, $((SECONDS % 60))segs${RESET}"

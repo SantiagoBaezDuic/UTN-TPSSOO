@@ -2,6 +2,8 @@
 set -u
 set -o pipefail
 
+SECONDS=0
+
 # -------- colores --------
 
 RED="\e[1;31m"
@@ -276,3 +278,5 @@ echo "===== FIN PRUEBA 2 - MEMORIA WORKER ====="
 echo "Revisá que el algoritmo usado corresponda a worker21/worker22."
 shutdown_infra
 scan_logs
+
+msg_info "Tiempo total de la prueba: ${GREEN}$((SECONDS / 60))mins, $((SECONDS % 60))segs${RESET}"
