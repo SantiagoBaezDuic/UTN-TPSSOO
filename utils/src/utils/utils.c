@@ -36,7 +36,7 @@ int crear_conexion(char *ip, char *puerto)
 	memset(&hints, 0, sizeof(hints));
 	hints.ai_family = AF_INET;
 	hints.ai_socktype = SOCK_STREAM;
-	hints.ai_flags = AI_PASSIVE;
+	hints.ai_flags = 0;
 
     int res = getaddrinfo(ip, puerto, &hints, &server_info);
     if(res != 0)
