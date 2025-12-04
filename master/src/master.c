@@ -72,7 +72,7 @@ int main(int argc, char *argv[])
         thread_data->algoritmo = algoritmo; 
         
         int cod_op;
-        int bytes_recibidos = recv(thread_data->socket_cliente, &cod_op, sizeof(int), 0);
+        int bytes_recibidos = recv(thread_data->socket_cliente, &cod_op, sizeof(int), MSG_WAITALL);
 
         if (bytes_recibidos <= 0)
         {
