@@ -215,7 +215,7 @@ int iniciar_servidor(char *puerto)
     struct addrinfo hints, *servinfo;
 
     memset(&hints, 0, sizeof(hints));
-    hints.ai_family = AF_INET;
+    hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
     hints.ai_flags = AI_PASSIVE;
 
@@ -230,6 +230,9 @@ int iniciar_servidor(char *puerto)
                              servinfo->ai_socktype,
                              servinfo->ai_protocol);
     CHECK_NEG1(socket_servidor, "socket servidor");
+
+    CHECK_NEG1(setsockopt(socket_servidor, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse)),
+               "setsockopt SO_REUSEADDR");
 
     CHECK_NEG1(setsockopt(socket_servidor, SOL_SOCKET, SO_REUSEPORT, &(int){1}, sizeof(int)),
                "setsockopt");
