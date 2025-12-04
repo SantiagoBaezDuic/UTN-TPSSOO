@@ -60,7 +60,7 @@ entrada_pagina_t* seleccionar_victima_clock_m(void) {
     
     int tamanio = list_size(paginas_en_memoria);
     
-    // ✅ Asegurar que puntero_clock esté en rango válido
+    // Asegurar que puntero_clock esté en rango válido
     if (puntero_clock >= tamanio || puntero_clock < 0) {
         puntero_clock = 0;
     }
@@ -72,73 +72,58 @@ entrada_pagina_t* seleccionar_victima_clock_m(void) {
         int idx = (inicio + i) % tamanio;
         entrada_pagina_t* pagina = list_get(paginas_en_memoria, idx);
         
-        // ✅ Validar que la página no sea NULL
-        if (!pagina) {
-            continue;
-        }
+        if (!pagina) continue;
         
         if (pagina->bit_uso == 0 && pagina->modificado == 0) {
-            // Encontrada: (U=0, M=0) → Mejor víctima (no requiere flush)
             puntero_clock = (idx + 1) % tamanio;
             return pagina;
         }
-        // ⚠️ NO resetear U aquí
     }
     
-    // SEGUNDA VUELTA: Buscar (U=0, M=1) y AHORA SÍ resetear U
+    // SEGUNDA VUELTA: Buscar (U=0, M=1) SIN resetear U
     for (int i = 0; i < tamanio; i++) {
         int idx = (inicio + i) % tamanio;
         entrada_pagina_t* pagina = list_get(paginas_en_memoria, idx);
         
-        // ✅ Validar que la página no sea NULL
-        if (!pagina) {
-            continue;
-        }
+        if (!pagina) continue;
         
         if (pagina->bit_uso == 0 && pagina->modificado == 1) {
-            // Encontrada: (U=0, M=1) → Requiere flush pero no fue usada
+            puntero_clock = (idx + 1) % tamanio;
+            return pagina;
+        }
+        // ❌ ELIMINAR: NO resetear U aquí
+    }
+    
+    // TERCERA VUELTA: Buscar (U=0, M=0) y AHORA SÍ resetear U en el camino
+    for (int i = 0; i < tamanio; i++) {
+        int idx = (inicio + i) % tamanio;
+        entrada_pagina_t* pagina = list_get(paginas_en_memoria, idx);
+        
+        if (!pagina) continue;
+        
+        if (pagina->bit_uso == 0 && pagina->modificado == 0) {
             puntero_clock = (idx + 1) % tamanio;
             return pagina;
         }
         
-        // Resetear U=1 a U=0 (segunda oportunidad)
+        // ✅ Resetear U=1 a U=0 AQUÍ (en la tercera vuelta)
         pagina->bit_uso = 0;
     }
     
-    // TERCERA VUELTA: Si no encontró nada, ahora TODAS tienen U=0
-    // Volver al paso a) → buscar (U=0, M=0) de nuevo
+    // CUARTA VUELTA: Buscar (U=0, M=1) - ahora todos tienen U=0
     for (int i = 0; i < tamanio; i++) {
         int idx = (inicio + i) % tamanio;
         entrada_pagina_t* pagina = list_get(paginas_en_memoria, idx);
         
-        // ✅ Validar que la página no sea NULL
-        if (!pagina) {
-            continue;
-        }
+        if (!pagina) continue;
         
-        if (pagina->bit_uso == 0 && pagina->modificado == 0) {
+        if (pagina->bit_uso == 0 && pagina->modificado == 1) {
             puntero_clock = (idx + 1) % tamanio;
             return pagina;
         }
     }
     
-    // CUARTA VUELTA: Si aún no encontró, devolver cualquier (U=0, M=1)
-    for (int i = 0; i < tamanio; i++) {
-        int idx = (inicio + i) % tamanio;
-        entrada_pagina_t* pagina = list_get(paginas_en_memoria, idx);
-        
-        // ✅ Validar que la página no sea NULL
-        if (!pagina) {
-            continue;
-        }
-        
-        if (pagina->bit_uso == 0) {
-            puntero_clock = (idx + 1) % tamanio;
-            return pagina;
-        }
-    }
-    
-    // ⚠️ Caso extremo: si todo sigue con U=1 (no debería pasar), devolver primera
+    // Caso extremo: devolver primera (no debería pasar)
     puntero_clock = (inicio + 1) % tamanio;
     return list_get(paginas_en_memoria, inicio);
 }

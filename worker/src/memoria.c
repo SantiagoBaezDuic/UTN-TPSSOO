@@ -1,4 +1,5 @@
 #include "memoria.h"
+#include "worker.h"
 
 t_memoria* inicializar_memoria(int tamanio_memoria, int tamanio_pagina)
 {
@@ -8,6 +9,9 @@ t_memoria* inicializar_memoria(int tamanio_memoria, int tamanio_pagina)
     mem->tamanio_memoria = tamanio_memoria;
     mem->tamanio_pagina = tamanio_pagina;
     mem->cantidad_marcos = tamanio_memoria / tamanio_pagina;
+
+    log_info(worker_logger, "Inicializando memoria: %d bytes, %d bytes/página, %d marcos",
+             tamanio_memoria, tamanio_pagina, mem->cantidad_marcos);
 
     mem->espacio_usuario = malloc(tamanio_memoria);  
     // malloc #2 reserva el espacio total de memoria simulada
