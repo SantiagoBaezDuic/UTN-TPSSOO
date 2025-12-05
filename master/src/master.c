@@ -25,7 +25,7 @@ int main(int argc, char *argv[])
     workers = list_create();
     int tiempo_aging = config_get_int_value(config, "TIEMPO_AGING");
 
-    master = iniciar_servidor(config_get_string_value(config, "PUERTO_MASTER"));
+    master = iniciar_servidor(NULL);
     pthread_t thread;
     pthread_t thread_planificador;
     
