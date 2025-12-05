@@ -69,26 +69,26 @@ entrada_pagina_t* seleccionar_victima_clock_m(void) {
     
     // PRIMERA VUELTA: Buscar (U=0, M=0) SIN resetear U
     for (int i = 0; i < tamanio; i++) {
-        int idx = (inicio + i) % tamanio;
-        entrada_pagina_t* pagina = list_get(paginas_en_memoria, idx);
+        // int idx = (inicio + i) % tamanio;
+        entrada_pagina_t* pagina = list_get(paginas_en_memoria, puntero_clock);
         
         if (!pagina) continue;
         
         if (pagina->bit_uso == 0 && pagina->modificado == 0) {
-            puntero_clock = (idx + 1) % tamanio;
+            puntero_clock = (puntero_clock + i) % tamanio;
             return pagina;
         }
     }
     
     // SEGUNDA VUELTA: Buscar (U=0, M=1) SIN resetear U
     for (int i = 0; i < tamanio; i++) {
-        int idx = (inicio + i) % tamanio;
-        entrada_pagina_t* pagina = list_get(paginas_en_memoria, idx);
+        // int idx = (inicio + i) % tamanio;
+        entrada_pagina_t* pagina = list_get(paginas_en_memoria, puntero_clock);
         
         if (!pagina) continue;
         
         if (pagina->bit_uso == 0 && pagina->modificado == 1) {
-            puntero_clock = (idx + 1) % tamanio;
+            puntero_clock = (puntero_clock + i) % tamanio;
             return pagina;
         }
         // ❌ ELIMINAR: NO resetear U aquí
@@ -96,13 +96,13 @@ entrada_pagina_t* seleccionar_victima_clock_m(void) {
     
     // TERCERA VUELTA: Buscar (U=0, M=0) y AHORA SÍ resetear U en el camino
     for (int i = 0; i < tamanio; i++) {
-        int idx = (inicio + i) % tamanio;
-        entrada_pagina_t* pagina = list_get(paginas_en_memoria, idx);
+        // int idx = (inicio + i) % tamanio;
+        entrada_pagina_t* pagina = list_get(paginas_en_memoria, puntero_clock);
         
         if (!pagina) continue;
         
         if (pagina->bit_uso == 0 && pagina->modificado == 0) {
-            puntero_clock = (idx + 1) % tamanio;
+            puntero_clock = (puntero_clock + i) % tamanio;
             return pagina;
         }
         
@@ -112,13 +112,13 @@ entrada_pagina_t* seleccionar_victima_clock_m(void) {
     
     // CUARTA VUELTA: Buscar (U=0, M=1) - ahora todos tienen U=0
     for (int i = 0; i < tamanio; i++) {
-        int idx = (inicio + i) % tamanio;
-        entrada_pagina_t* pagina = list_get(paginas_en_memoria, idx);
+        // int idx = (inicio + i) % tamanio;
+        entrada_pagina_t* pagina = list_get(paginas_en_memoria, puntero_clock);
         
         if (!pagina) continue;
         
         if (pagina->bit_uso == 0 && pagina->modificado == 1) {
-            puntero_clock = (idx + 1) % tamanio;
+            puntero_clock = (puntero_clock + i) % tamanio;
             return pagina;
         }
     }
