@@ -419,7 +419,7 @@ void crear_dir_files()
 
     char buffer[256];
     int len = snprintf(buffer, sizeof(buffer),
-                       "TAMAÑO=%d\nESTADO=WORK_IN_PROGRESS\nBLOCKS=[]\n", TAMANIO_BLOQUE);
+                       "TAMAÑO=%d\nESTADO=COMMITED\nBLOCKS=[]\n", TAMANIO_BLOQUE);
 
     if (write(fd, buffer, len) != len)
     {
@@ -520,7 +520,7 @@ void *atender_create(void *arg)
         return NULL;
     }
 
-    // ✅ VALIDAR que no nos pasemos del buffer
+    // VALIDAR que no nos pasemos del buffer
     if (desplazamiento + len_file_tag > buffer_size) {
         log_error(logger, "TAG: buffer overflow detectado");
         free(buffer);
@@ -532,6 +532,11 @@ void *atender_create(void *arg)
     char file_tag[256];
     memcpy(file_tag, buffer + desplazamiento, len_file_tag);
     file_tag[len_file_tag] = '\0';
+
+    if (len_file_tag > 0 && file_tag[len_file_tag - 1] != '\0') {
+        file_tag[len_file_tag] = '\0';
+    }
+    desplazamiento += len_file_tag;
 
     log_debug(logger, "CREATE: query_id=%d, file_tag='%s'", query_id, file_tag);
 
@@ -1421,6 +1426,7 @@ void *atender_write(void *arg)
     send(fd_cliente, &codigo_success, sizeof(int), 0);
 
 finalizar:
+    log_debug(logger, "[DEBUG] atender_write finalizar: liberando recursos");
     if (file_tag)
         free(file_tag);
     if (contenido)
@@ -1433,6 +1439,7 @@ finalizar:
         string_array_destroy(bloques);
     if (data)
         free(data);
+    log_debug(logger, "[DEBUG] atender_write: recursos liberados, retornando");
     return NULL;
 }
 
@@ -2942,15 +2949,19 @@ void *atender_worker_storage(void *arg)
         goto desconectar;
     }
 
-    log_debug(logger, "Worker %d conectado - esperando operaciones...", mi_worker_id);
+    log_debug(logger, "Worker %d conectado - esperando operaciones...", mi_worker_id);    log_debug(logger, "Worker %d conectado - esperando operaciones...", mi_worker_id);
+    log_debug(logger, "[DEBUG] Worker %d: Entrando al loop de recv operaciones", mi_worker_id);
 
     while (1)
     {
+        log_debug(logger, "[DEBUG] Worker %d: Esperando recibir cod_op...", mi_worker_id);
         int cod_op;
         bytes = recv(fd_cliente, &cod_op, sizeof(int), MSG_WAITALL);
 
         if (bytes <= 0)
         {
+            log_debug(logger, "[DEBUG] Worker %d: recv retornó %d (errno=%d: %s)", 
+                  mi_worker_id, bytes, errno, strerror(errno));
             log_debug(logger, "Worker %d desconectado (recv <= 0)", mi_worker_id);
             break;
         }
@@ -2980,9 +2991,11 @@ void *atender_worker_storage(void *arg)
         break;
         case 22:
         {
+            log_debug(logger, "[DEBUG] Worker %d: Procesando WRITE...", mi_worker_id);
             pthread_mutex_lock(&mutex_write);
             atender_write(handler_data);
             pthread_mutex_unlock(&mutex_write);
+            log_debug(logger, "[DEBUG] Worker %d: WRITE completado, volviendo al loop", mi_worker_id);
         }
         break;
         case 23:
@@ -3029,8 +3042,9 @@ void *atender_worker_storage(void *arg)
             goto desconectar;
 
         default:
-            log_warning(logger, "Worker %d envió opcode desconocido: %d → cerrando conexión",
-                        mi_worker_id, cod_op);
+                        log_warning(logger, "[DEBUG] Worker %d envió opcode desconocido: %d → cerrando conexión",
+                mi_worker_id, cod_op);
+    log_debug(logger, "[DEBUG] Hexadecimal: 0x%08X", cod_op);
             free(handler_data);
             goto desconectar;
         }

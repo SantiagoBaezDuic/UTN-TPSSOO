@@ -315,8 +315,12 @@ int flush_file_tag(char* file_tag, int conexion_storage, t_log* logger) {
     t_list* tabla = obtener_tabla(file_tag);
     
     if (!tabla) {
+                log_debug(logger, "[DEBUG] flush_file_tag: No hay tabla para %s", file_tag);
         return 0; // No hay nada que hacer
     }
+
+    log_debug(logger, "[DEBUG] flush_file_tag: Procesando %d páginas de %s", 
+              list_size(tabla), file_tag);
     
     // ✅ Recorrer todas las páginas del archivo
     for (int i = 0; i < list_size(tabla); i++) {
@@ -335,6 +339,7 @@ int flush_file_tag(char* file_tag, int conexion_storage, t_log* logger) {
         }
     }
     
+    log_debug(logger, "[DEBUG] flush_file_tag: Completado exitosamente");
     return 0;
 }
 
@@ -349,15 +354,23 @@ int handle_create(char **tokens, int conexion_storage, t_log *worker_logger) {
     char *full_tag = tokens[1];
     int query_id = obtener_query_id();
 
+        log_debug(worker_logger, "[DEBUG] CREATE: Enviando paquete a Storage para %s", full_tag);
+
     t_paquete *paquete = crear_paquete();
     paquete->codigo_operacion = CREATE; 
     agregar_a_paquete(paquete, &query_id, sizeof(int));  // ✅ Enviar query_id primero
     agregar_a_paquete(paquete, full_tag, strlen(full_tag) + 1);
+    log_debug(worker_logger, "[DEBUG] CREATE: Paquete armado, enviando... (socket=%d)", 
+              conexion_storage);
     enviar_paquete(paquete, conexion_storage);
     eliminar_paquete(paquete);
+    
+        log_debug(worker_logger, "[DEBUG] CREATE: Paquete enviado, esperando respuesta...");
 
     int respuesta;
     if (recv(conexion_storage, &respuesta, sizeof(int), MSG_WAITALL) <= 0) {
+        log_debug(worker_logger, "[DEBUG] CREATE: recv retornó %d bytes (errno=%d: %s)", 
+              recv_result, errno, strerror(errno));
         // ✅ Verificar si fue por desalojo
         if (!debe_continuar_ejecutando()) {
             log_debug(worker_logger, "CREATE: Desalojo detectado");

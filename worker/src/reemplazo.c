@@ -160,10 +160,13 @@ int flush_pagina_a_storage(entrada_pagina_t* pagina, int conexion_storage) {
     if (pagina->marco < 0 || pagina->marco >= memoria_worker->cantidad_marcos) {
         return -1;
     }
-    
+    log_debug(worker_logger, "[DEBUG] Enviando WRITE a Storage: file=%s, pagina=%d", 
+              pagina->nombre_archivo, pagina->numero_pagina);
     // Enviar código WRITE al Storage
     int cod_op = WRITE;
     if (send(conexion_storage, &cod_op, sizeof(int), 0) <= 0) {
+        log_error(worker_logger, "[DEBUG] Error en send cod_op WRITE (errno=%d: %s)", 
+                  errno, strerror(errno));
         return -1;
     }
     
@@ -186,8 +189,11 @@ int flush_pagina_a_storage(entrada_pagina_t* pagina, int conexion_storage) {
     send(conexion_storage, contenido, memoria_worker->tamanio_pagina, 0);
     
     // Esperar respuesta del Storage
+        log_debug(worker_logger, "[DEBUG] Esperando respuesta de Storage...");
     int respuesta;
     if (recv(conexion_storage, &respuesta, sizeof(int), MSG_WAITALL) <= 0) {
+        log_error(worker_logger, "[DEBUG] Error en recv respuesta (errno=%d: %s)", 
+                  errno, strerror(errno));
         // ✅ Verificar si fue por desalojo
         if (!debe_continuar_ejecutando()) {
             return -2;  // Código especial para desalojo
@@ -195,10 +201,15 @@ int flush_pagina_a_storage(entrada_pagina_t* pagina, int conexion_storage) {
         return -1;
     }
     
+    log_debug(worker_logger, "[DEBUG] Storage respondió: %d", respuesta);
+
+
     if (respuesta == 0) {
         pagina->modificado = 0; // Marcar como sincronizada
         return 0;
     }
+
+        log_error(worker_logger, "[DEBUG] Storage rechazó WRITE con código %d", respuesta);
     
     return -1;
 }
