@@ -419,7 +419,7 @@ void crear_dir_files()
 
     char buffer[256];
     int len = snprintf(buffer, sizeof(buffer),
-                       "TAMAÑO=%d\nESTADO=COMMITED\nBLOCKS=[]\n", TAMANIO_BLOQUE);
+                       "TAMAÑO=%d\nESTADO=WORK_IN_PROGRESS\nBLOCKS=[]\n", TAMANIO_BLOQUE);
 
     if (write(fd, buffer, len) != len)
     {
