@@ -22,7 +22,7 @@ msg_action() {
     read -rp "" _
 }
 
-if [[ $# -lt 4 ]]; then
+if [[ $# -lt 2 ]]; then
     echo "Uso: $0 MASTER_IP MASTER_PORT [--clean-logs|--no-clean-logs]"
     exit 1
 fi
@@ -85,7 +85,7 @@ fase_memoria_worker_1() {
     msg_info "[QUERY] Ejecutando MEMORIA_WORKER con prioridad 0..."
     cd "$QC_DIR" || exit 1
     sleep 1
-    ./bin/query_control query_control.config "MEMORIA_WORKER" 0
+    ./bin/query_control query_control.config "MEMORIA_WORKER" 0 &
     local qc_pid="$!"
 
     wait "$qc_pid"
@@ -96,13 +96,11 @@ fase_memoria_worker_2() {
     msg_info "Master y Storage siguen siendo los mismos (mismas configs)."
 
     update_qc_config
-    update_worker_config "$WORKER_CFG_2"
-    start_worker "$WORKER_CFG_2"
 
     msg_info "[QUERY] Ejecutando MEMORIA_WORKER_2 con prioridad 0..."
     cd "$QC_DIR" || exit 1
     sleep 1
-    ./bin/query_control query_control.config "MEMORIA_WORKER_2" 0
+    ./bin/query_control query_control.config "MEMORIA_WORKER_2" 0 &
     local qc_pid="$!"
 
     wait "$qc_pid"
@@ -152,7 +150,6 @@ kill_processes_before_start
 
 msg_info "===== PRUEBA 2 - QUERY CONTROL ====="
 msg_info "[INFO] MASTER:  ${MASTER_IP}:${MASTER_PORT}"
-msg_info "[INFO] STORAGE: ${STORAGE_IP}:${STORAGE_PORT}"
 
 fase_memoria_worker_1
 msg_action "Para lanzar la segunda query, tocá ENTER..."

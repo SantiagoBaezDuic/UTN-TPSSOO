@@ -22,7 +22,7 @@ msg_action() {
     read -rp "" _
 }
 
-if [[ $# -lt 4 ]]; then
+if [[ $# -lt 2 ]]; then
     echo "Uso: $0 MASTER_IP MASTER_PORT [--clean-logs|--no-clean-logs]"
     exit 1
 fi
