@@ -520,6 +520,15 @@ void *atender_create(void *arg)
         return NULL;
     }
 
+    // ✅ VALIDAR que no nos pasemos del buffer
+    if (desplazamiento + len_file_tag > buffer_size) {
+        log_error(logger, "TAG: buffer overflow detectado");
+        free(buffer);
+        free(data);
+        send(fd_cliente, &codigo_error, sizeof(int), 0);
+        return NULL;
+    }
+
     char file_tag[256];
     memcpy(file_tag, buffer + desplazamiento, len_file_tag);
     file_tag[len_file_tag] = '\0';
@@ -1798,6 +1807,24 @@ void *atender_tag(void *arg)
     int len_origen;
     memcpy(&len_origen, buffer + desplazamiento, sizeof(int));
     desplazamiento += sizeof(int);
+
+    // ✅ VALIDAR len_origen
+    if (len_origen <= 0 || len_origen > 256) {
+        log_error(logger, "TAG: len_origen inválido (%d)", len_origen);
+        free(buffer);
+        free(data);
+        send(fd_cliente, &codigo_error, sizeof(int), 0);
+        return NULL;
+    }
+
+    // ✅ VALIDAR que no nos pasemos del buffer
+    if (desplazamiento + len_origen > buffer_size) {
+        log_error(logger, "TAG: buffer overflow detectado");
+        free(buffer);
+        free(data);
+        send(fd_cliente, &codigo_error, sizeof(int), 0);
+        return NULL;
+    }
 
     char *file_tag_origen = malloc(len_origen);
     if (!file_tag_origen)
