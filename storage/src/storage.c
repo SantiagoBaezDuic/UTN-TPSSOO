@@ -46,7 +46,7 @@ size_t bitmap_bytes = 0;
 int bitmap_fd = -1;
 int codigo = 200;
 int codigo_success = 0; // ✅ Cambiar a 0 para que Worker lo interprete como éxito
-int codigo_error = 500;
+int codigo_error = -1;
 
 // ✅ Contador de workers conectados
 int cantidad_workers_conectados = 0;
