@@ -370,7 +370,7 @@ int handle_create(char **tokens, int conexion_storage, t_log *worker_logger) {
     int respuesta;
     if (recv(conexion_storage, &respuesta, sizeof(int), MSG_WAITALL) <= 0) {
         log_debug(worker_logger, "[DEBUG] CREATE: recv retornó %d bytes (errno=%d: %s)", 
-              recv_result, errno, strerror(errno));
+              recv(conexion_storage, &respuesta, sizeof(int), MSG_WAITALL), errno, strerror(errno));
         // ✅ Verificar si fue por desalojo
         if (!debe_continuar_ejecutando()) {
             log_debug(worker_logger, "CREATE: Desalojo detectado");
