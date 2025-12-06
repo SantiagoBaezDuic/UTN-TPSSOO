@@ -91,19 +91,19 @@ run_queries_storage_iniciales() {
     msg_info "  1) STORAGE_1 (PRIO=0)"
     ./bin/query_control query_control.config "STORAGE_1" 0 &
     qc_pids+=("$!")
-
+    sleep 1
     msg_info "  2) STORAGE_2 (PRIO=2)"
     ./bin/query_control query_control.config "STORAGE_2" 2 &
     qc_pids+=("$!")
-
+    sleep 1
     msg_info "  3) STORAGE_3 (PRIO=4)"
     ./bin/query_control query_control.config "STORAGE_3" 4 &
     qc_pids+=("$!")
-
+    sleep 1
     msg_info "  4) STORAGE_4 (PRIO=6)"
     ./bin/query_control query_control.config "STORAGE_4" 6 &
     qc_pids+=("$!")
-
+    
     for pid in "${qc_pids[@]}"; do
         wait "$pid"
     done
