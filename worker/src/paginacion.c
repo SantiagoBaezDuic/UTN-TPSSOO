@@ -58,13 +58,31 @@ entrada_pagina_t* buscar_pagina_en_memoria(char* nombre_archivo, int numero_pagi
     if (!tabla) {
         return NULL;
     }
-    
     for (int i = 0; i < list_size(tabla); i++) {
         entrada_pagina_t* pagina = list_get(tabla, i);
         
         // ✅ Validar que la página no sea NULL
         if (pagina && pagina->numero_pagina == numero_pagina && pagina->presente) {
             return pagina;
+        }
+    }
+    
+    return NULL;
+}
+
+// Nueva función: obtener entrada de página independientemente de si está presente
+entrada_pagina_t* obtener_entrada_pagina(char* nombre_archivo, int numero_pagina) {
+    t_list* tabla = obtener_tabla(nombre_archivo);
+    
+    if (!tabla) {
+        return NULL;
+    }
+    
+    for (int i = 0; i < list_size(tabla); i++) {
+        entrada_pagina_t* pagina = list_get(tabla, i);
+        
+        if (pagina && pagina->numero_pagina == numero_pagina) {
+            return pagina;  // Retorna incluso si presente = 0
         }
     }
     
