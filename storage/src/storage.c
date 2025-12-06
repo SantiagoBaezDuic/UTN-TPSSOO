@@ -1271,7 +1271,6 @@ void *atender_write(void *arg)
     {
         log_error(logger, "No se pudo abrir metadata de %s:%s", nombre, tag);
         send(fd_cliente, &codigo_error, sizeof(int), 0);
-        free(contenido);
         goto finalizar;
     }
 
@@ -1279,10 +1278,13 @@ void *atender_write(void *arg)
     estado = config_get_string_value(metadata, "ESTADO");
     if (strcmp(estado, "COMMITED") == 0)
     {
-        log_error(logger, "Escritura no permitida: %s:%s está COMMITED", nombre, tag);
-        send(fd_cliente, &codigo_error, sizeof(int), 0);
-        config_destroy(metadata);
-        free(contenido);
+        //log_error(logger, "Escritura no permitida: %s:%s está COMMITED", file, tag);
+        //int resultado = -1;
+        log_debug(logger, "Enviando resultado -1 al Worker");
+        int resultado = -1;
+        send(fd_cliente, &resultado, sizeof(int), 0);
+        //log_debug(logger, "Bytes enviados: %d", bytes_enviados);
+
         goto finalizar;
     }
 
@@ -1292,8 +1294,6 @@ void *atender_write(void *arg)
     {
         log_error(logger, "WRITE: No se pudo leer BLOCKS en metadata de %s:%s", nombre, tag);
         send(fd_cliente, &codigo_error, sizeof(int), 0);
-        config_destroy(metadata);
-        free(contenido);
         goto finalizar;
     }
 
@@ -1305,8 +1305,6 @@ void *atender_write(void *arg)
     {
         log_error(logger, "Bloque lógico %d fuera de rango (%d)", nro_bloque, cant_bloques);
         send(fd_cliente, &codigo_error, sizeof(int), 0);
-        config_destroy(metadata);
-        free(contenido);
         goto finalizar;
     }
 
@@ -1326,8 +1324,7 @@ void *atender_write(void *arg)
     {
         log_error(logger, "Error leyendo estado del bloque físico %s", path_block_fisico);
         send(fd_cliente, &codigo_error, sizeof(int), 0);
-        config_destroy(metadata);
-        free(contenido);
+
         goto finalizar;
     }
 
@@ -1343,8 +1340,7 @@ void *atender_write(void *arg)
         {
             // Ya se logueó el error en el helper
             send(fd_cliente, &codigo_error, sizeof(int), 0);
-            config_destroy(metadata);
-            free(contenido);
+
             goto finalizar;
         }
 
@@ -1358,8 +1354,6 @@ void *atender_write(void *arg)
         {
             log_error(logger, "No se pudo crear %s", path_block_nuevo);
             send(fd_cliente, &codigo_error, sizeof(int), 0);
-            config_destroy(metadata);
-            free(contenido);
             goto finalizar;
         }
         close(fd_new);
@@ -1369,8 +1363,7 @@ void *atender_write(void *arg)
         {
             log_error(logger, "Error creando hard link %s -> %s", path_logical_block, path_block_nuevo);
             send(fd_cliente, &codigo_error, sizeof(int), 0);
-            config_destroy(metadata);
-            free(contenido);
+
             goto finalizar;
         }
 
@@ -1408,8 +1401,6 @@ void *atender_write(void *arg)
     {
         log_error(logger, "Error abriendo %s para escritura", path_final);
         send(fd_cliente, &codigo_error, sizeof(int), 0);
-        config_destroy(metadata);
-        free(contenido);
         goto finalizar;
     }
 
