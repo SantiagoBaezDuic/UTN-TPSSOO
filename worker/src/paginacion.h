@@ -27,6 +27,7 @@ void destruir_tablas_paginas(void);
 void marcar_acceso_pagina(entrada_pagina_t* pagina);
 void marcar_modificacion_pagina(entrada_pagina_t* pagina);
 entrada_pagina_t* buscar_pagina_en_memoria(char* nombre_archivo, int numero_pagina);
+entrada_pagina_t* buscar_pagina_en_tabla(char* nombre_archivo, int numero_pagina);
 void eliminar_tabla_archivo(char* nombre_archivo);
 
 #endif /* PAGINACION_H_ */

@@ -48,7 +48,8 @@ void marcar_acceso_pagina(entrada_pagina_t* pagina) {
 void marcar_modificacion_pagina(entrada_pagina_t* pagina) {
     if (pagina) {
         pagina->modificado = 1;
-        marcar_acceso_pagina(pagina);
+        // NO marcar acceso (U=1) en escritura, solo en lectura
+        pagina->ultimo_acceso = time(NULL);  // Para LRU
     }
 }
 
@@ -64,6 +65,26 @@ entrada_pagina_t* buscar_pagina_en_memoria(char* nombre_archivo, int numero_pagi
         
         // ✅ Validar que la página no sea NULL
         if (pagina && pagina->numero_pagina == numero_pagina && pagina->presente) {
+            return pagina;
+        }
+    }
+    
+    return NULL;
+}
+
+// Buscar página en tabla (sin importar si está presente o no)
+entrada_pagina_t* buscar_pagina_en_tabla(char* nombre_archivo, int numero_pagina) {
+    t_list* tabla = obtener_tabla(nombre_archivo);
+    
+    if (!tabla) {
+        return NULL;
+    }
+    
+    for (int i = 0; i < list_size(tabla); i++) {
+        entrada_pagina_t* pagina = list_get(tabla, i);
+        
+        // Buscar por número de página sin verificar presente
+        if (pagina && pagina->numero_pagina == numero_pagina) {
             return pagina;
         }
     }
