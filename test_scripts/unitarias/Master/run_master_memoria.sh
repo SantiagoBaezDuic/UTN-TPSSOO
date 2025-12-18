@@ -124,7 +124,11 @@ msg_info "[MASTER] Ajustando puerto en master2.config..."
 update_master_port
 
 start_master
-msg_action "[MASTER] Cuando terminen ambas fases (MEMORIA_WORKER y MEMORIA_WORKER_2), presioná ENTER para bajar master... "
+msg_action "[MASTER] Cuando termine la primera fase (MEMORIA_WORKER), presioná ENTER para bajar master... "
+stop_master
+msg_action "[MASTER] Presioná ENTER para levantar de nuevo el master..."
+start_master
+msg_action "[MASTER] Cuando termine la segunda fase (MEMORIA_WORKER_2), presioná ENTER para bajar master..."
 stop_master
 
 msg_info "===== FIN PRUEBA 2 - MASTER ====="
