@@ -168,8 +168,9 @@ msg_info "[INFO] MASTER:  ${MASTER_IP}:${MASTER_PORT}"
 msg_info "[INFO] STORAGE: ${STORAGE_IP}:${STORAGE_PORT}"
 
 fase_memoria_worker_1
-msg_action "Tocá ENTER para pasar pasar a la segunda fase..."
+msg_action "Tocá ENTER para terminar la primera fase..."
 stop_worker
+msg_action "Cuando Master y Storage estén en segunda fase, toca ENTER para pasar a la segunda fase..."
 fase_memoria_worker_2
 msg_action "Tocá ENTER para terminar la prueba..."
 stop_worker

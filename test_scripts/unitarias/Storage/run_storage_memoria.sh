@@ -124,11 +124,10 @@ msg_info "[STORAGE] Ajustando puerto en storage2.config..."
 update_storage_port
 
 start_storage
-msg_action "[STORAGE] Cuando termine la primera fase (MEMORIA_WORKER), presioná ENTER para bajar storage... "
+msg_action "[STORAGE] Cuando termine la primera fase (MEMORIA_WORKER), presioná ENTER para pasar a la segunda fase... "
 stop_storage
-msg_action "[STORAGE] Presioná ENTER para levantar de nuevo al storage..."
 start_storage
-msg_action "[STORAGE] Cuando termine la segunda fase (MEMORIA_WORKER_2), presioná ENTER para bajar storage..."
+msg_action "[STORAGE] Cuando termine la segunda fase (MEMORIA_WORKER_2), presioná ENTER para terminar la prueba..."
 stop_storage
 
 msg_info "===== FIN PRUEBA 2 - STORAGE ====="
