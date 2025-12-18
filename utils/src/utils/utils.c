@@ -1276,7 +1276,10 @@ void *planificador(void *arg)
             list_size(data->lista_tareas) > 0)
         {
             // Ordenar tareas por prioridad
-            list_sort(data->lista_tareas, prioridad_menor);
+            if(strcmp(data->algoritmo, "AGING") == 0 && list_size(data->lista_tareas) > 0)
+            {
+                list_sort(data->lista_tareas, prioridad_menor);
+            }
             
             // Buscar la mejor tarea NO reservada para otro worker
             t_tarea *mejor_tarea = NULL;
