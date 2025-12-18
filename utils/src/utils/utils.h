@@ -59,6 +59,7 @@ typedef struct {
 	char* file_path;
 	int Id;
 	int PC;
+	int worker_reservado;  // Socket del worker para el que está reservada (-1 si no reservada)
 } t_tarea;
 
 typedef struct {
@@ -66,6 +67,17 @@ typedef struct {
     bool disponible;
 	int tarea_id_ejecutando;
 } t_worker;
+
+// Estructura para trackear workers en ejecución (para el planificador unificado)
+typedef struct {
+    int socket;
+    int tarea_id;
+    int tarea_prioridad;
+    int fd_query_control;
+    bool *qc_desconectado;      // Flag para detectar desconexión del QC
+    bool desalojo_enviado;       // Flag para no enviar múltiples desalojos
+    int tarea_reservada_id;      // ID de la tarea reservada para este worker (-1 si ninguna)
+} t_worker_ejecutando;
 
 t_log *iniciar_logger(void);
 t_config *iniciar_config(void);
@@ -174,7 +186,11 @@ int enviar_resultado_tarea(int socket_master, t_tarea* tarea, bool exito);
 extern pthread_mutex_t mutex_tareas;
 extern pthread_mutex_t mutex_workers;
 extern pthread_mutex_t mutex_queries;
+extern pthread_mutex_t mutex_ejecutando;  // Nuevo: para workers_ejecutando
 extern pthread_cond_t cond_tareas;
+
+// Lista de workers en ejecución (declarada en utils.c)
+extern t_list *workers_ejecutando;
 
 int reenviar_resultado_query(int socket_query, int cod_op, t_tarea* tarea);
 

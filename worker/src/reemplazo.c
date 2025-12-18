@@ -53,79 +53,67 @@ entrada_pagina_t* seleccionar_victima_lru(void) {
     return victima;
 }
 
+// Función auxiliar para buscar página por marco físico
+static entrada_pagina_t* buscar_pagina_por_marco(int marco) {
+    for (int i = 0; i < list_size(paginas_en_memoria); i++) {
+        entrada_pagina_t* p = list_get(paginas_en_memoria, i);
+        if (p && p->marco == marco) {
+            return p;
+        }
+    }
+    return NULL;
+}
+
 entrada_pagina_t* seleccionar_victima_clock_m(void) {
     if (!paginas_en_memoria || list_is_empty(paginas_en_memoria)) {
         return NULL;
     }
     
-    int tamanio = list_size(paginas_en_memoria);
+    int num_marcos = list_size(paginas_en_memoria);
     
     // Asegurar que puntero_clock esté en rango válido
-    if (puntero_clock >= tamanio || puntero_clock < 0) {
+    if (puntero_clock >= num_marcos || puntero_clock < 0) {
         puntero_clock = 0;
     }
     
-    int inicio = puntero_clock;
+    // Algoritmo CLOCK-M según especificación:
+    // a) Buscar (0,0) avanzando puntero sin poner U en 0
+    // b) Si no se encuentra, buscar (0,1) avanzando puntero y poniendo U en 0
+    // c) Si no se encuentra, volver al paso a)
     
-    // PRIMERA VUELTA: Buscar (U=0, M=0) SIN resetear U
-    for (int i = 0; i < tamanio; i++) {
-        // int idx = (inicio + i) % tamanio;
-        entrada_pagina_t* pagina = list_get(paginas_en_memoria, puntero_clock);
-        
-        if (!pagina) continue;
-        
-        if (pagina->bit_uso == 0 && pagina->modificado == 0) {
-            puntero_clock = (puntero_clock + i) % tamanio;
-            return pagina;
-        }
-    }
-    
-    // SEGUNDA VUELTA: Buscar (U=0, M=1) SIN resetear U
-    for (int i = 0; i < tamanio; i++) {
-        // int idx = (inicio + i) % tamanio;
-        entrada_pagina_t* pagina = list_get(paginas_en_memoria, puntero_clock);
-        
-        if (!pagina) continue;
-        
-        if (pagina->bit_uso == 0 && pagina->modificado == 1) {
-            puntero_clock = (puntero_clock + i) % tamanio;
-            return pagina;
-        }
-        // ❌ ELIMINAR: NO resetear U aquí
-    }
-    
-    // TERCERA VUELTA: Buscar (U=0, M=0) y AHORA SÍ resetear U en el camino
-    for (int i = 0; i < tamanio; i++) {
-        // int idx = (inicio + i) % tamanio;
-        entrada_pagina_t* pagina = list_get(paginas_en_memoria, puntero_clock);
-        
-        if (!pagina) continue;
-        
-        if (pagina->bit_uso == 0 && pagina->modificado == 0) {
-            puntero_clock = (puntero_clock + i) % tamanio;
-            return pagina;
+    while (1) {
+        // PASO A: Buscar (U=0, M=0) SIN resetear U
+        for (int i = 0; i < num_marcos; i++) {
+            int marco = (puntero_clock + i) % num_marcos;
+            entrada_pagina_t* pagina = buscar_pagina_por_marco(marco);
+            
+            if (!pagina) continue;
+            
+            if (pagina->bit_uso == 0 && pagina->modificado == 0) {
+                puntero_clock = (marco + 1) % num_marcos;
+                return pagina;
+            }
         }
         
-        // ✅ Resetear U=1 a U=0 AQUÍ (en la tercera vuelta)
-        pagina->bit_uso = 0;
-    }
-    
-    // CUARTA VUELTA: Buscar (U=0, M=1) - ahora todos tienen U=0
-    for (int i = 0; i < tamanio; i++) {
-        // int idx = (inicio + i) % tamanio;
-        entrada_pagina_t* pagina = list_get(paginas_en_memoria, puntero_clock);
-        
-        if (!pagina) continue;
-        
-        if (pagina->bit_uso == 0 && pagina->modificado == 1) {
-            puntero_clock = (puntero_clock + i) % tamanio;
-            return pagina;
+        // PASO B: Buscar (U=0, M=1) reseteando U en el camino
+        for (int i = 0; i < num_marcos; i++) {
+            int marco = (puntero_clock + i) % num_marcos;
+            entrada_pagina_t* pagina = buscar_pagina_por_marco(marco);
+            
+            if (!pagina) continue;
+            
+            if (pagina->bit_uso == 0 && pagina->modificado == 1) {
+                puntero_clock = (marco + 1) % num_marcos;
+                return pagina;
+            }
+            
+            // Resetear U=1 a U=0 mientras avanzamos
+            if (pagina->bit_uso == 1) {
+                pagina->bit_uso = 0;
+            }
         }
+        // Volver al paso A (el while(1) se encarga)
     }
-    
-    // Caso extremo: devolver primera (no debería pasar)
-    puntero_clock = (inicio + 1) % tamanio;
-    return list_get(paginas_en_memoria, inicio);
 }
 
 entrada_pagina_t* seleccionar_victima(char* algoritmo) {
@@ -160,13 +148,9 @@ int flush_pagina_a_storage(entrada_pagina_t* pagina, int conexion_storage) {
     if (pagina->marco < 0 || pagina->marco >= memoria_worker->cantidad_marcos) {
         return -1;
     }
-    log_debug(worker_logger, "[DEBUG] Enviando WRITE a Storage: file=%s, pagina=%d", 
-              pagina->nombre_archivo, pagina->numero_pagina);
     // Enviar código WRITE al Storage
     int cod_op = WRITE;
     if (send(conexion_storage, &cod_op, sizeof(int), 0) <= 0) {
-        log_error(worker_logger, "[DEBUG] Error en send cod_op WRITE (errno=%d: %s)", 
-                  errno, strerror(errno));
         return -1;
     }
     
@@ -189,27 +173,19 @@ int flush_pagina_a_storage(entrada_pagina_t* pagina, int conexion_storage) {
     send(conexion_storage, contenido, memoria_worker->tamanio_pagina, 0);
     
     // Esperar respuesta del Storage
-        log_debug(worker_logger, "[DEBUG] Esperando respuesta de Storage...");
     int respuesta;
     if (recv(conexion_storage, &respuesta, sizeof(int), MSG_WAITALL) <= 0) {
-        log_error(worker_logger, "[DEBUG] Error en recv respuesta (errno=%d: %s)", 
-                  errno, strerror(errno));
-        // ✅ Verificar si fue por desalojo
+        // Verificar si fue por desalojo
         if (!debe_continuar_ejecutando()) {
             return -2;  // Código especial para desalojo
         }
         return -1;
     }
-    
-    log_debug(worker_logger, "[DEBUG] Storage respondió: %d", respuesta);
-
 
     if (respuesta == 0) {
         pagina->modificado = 0; // Marcar como sincronizada
         return 0;
     }
-
-        log_error(worker_logger, "[DEBUG] Storage rechazó WRITE con código %d", respuesta);
     
     return -1;
 }

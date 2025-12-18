@@ -656,39 +656,13 @@ int handle_write(char **tokens, int conexion_storage, t_log *worker_logger) {
                          numero_pagina, file_tag);
             }
             
-            // 4. Crear o reutilizar entrada en tabla de páginas
-            // ✅ Verificar si ya existe una entrada desalojada que podemos reutilizar
-            entrada_pagina_t* entrada_existente = obtener_entrada_pagina(file_tag, numero_pagina);
-            
-            if (entrada_existente && !entrada_existente->presente) {
-                // ✅ Reutilizar entrada desalojada
-                entrada_existente->marco = marco;
-                entrada_existente->presente = 1;
-                entrada_existente->modificado = 0;
-                entrada_existente->ultimo_acceso = time(NULL);
-                entrada_existente->bit_uso = 1;
-                
-                pthread_mutex_lock(&mutex_paginas_en_memoria);
-                list_add(paginas_en_memoria, entrada_existente);
-                pthread_mutex_unlock(&mutex_paginas_en_memoria);
-                
-                pagina = entrada_existente;
-                log_debug(worker_logger, "WRITE: Reutilizando entrada desalojada para página %d", numero_pagina);
-            } else if (!entrada_existente) {
-                // ✅ Crear nueva entrada
-                pagina = crear_entrada_pagina(numero_pagina, marco, file_tag);
-                t_list* tabla = obtener_tabla(file_tag);
-                list_add(tabla, pagina);
-                
-                pthread_mutex_lock(&mutex_paginas_en_memoria);
-                list_add(paginas_en_memoria, pagina);
-                pthread_mutex_unlock(&mutex_paginas_en_memoria);
-                
-                log_debug(worker_logger, "WRITE: Creada nueva entrada para página %d", numero_pagina);
-            } else {
-                // Ya está en memoria (entrada_existente->presente == 1)
-                pagina = entrada_existente;
-            }
+            // 4. Crear entrada en tabla de páginas (usar file_tag completo)
+            pagina = crear_entrada_pagina(numero_pagina, marco, file_tag);
+            t_list* tabla = obtener_tabla(file_tag);
+            list_add(tabla, pagina);
+            pthread_mutex_lock(&mutex_paginas_en_memoria);
+            list_add(paginas_en_memoria, pagina);
+            pthread_mutex_unlock(&mutex_paginas_en_memoria);
 
             // ✅ Log obligatorio: Bloque ingresado en Memoria
             log_info(worker_logger, "Query %d: - Memoria Add - File: %s - Tag: %s - Pagina: %d - Marco: %d",
@@ -1787,31 +1761,6 @@ void *hilo_ejecutor(void *arg)
     }
 
 finalizar_ejecucion:
-    // ⭐ SIEMPRE enviar END a Storage para marcar fin de query, incluso si hubo error
-    pthread_mutex_lock(&contexto_global->mutex);
-    bool storage_ok = !contexto_global->storage_desconectado;
-    pthread_mutex_unlock(&contexto_global->mutex);
-    
-    if (storage_ok) {
-        log_debug(worker_logger, "[FIX] Enviando END a Storage (query_id=%d)...", obtener_query_id());
-        
-        int cod_end = END;
-        int send_result = send(contexto_global->conexion_storage, &cod_end, sizeof(int), 0);
-        
-        if (send_result > 0) {
-            int respuesta_end;
-            int recv_result = recv(contexto_global->conexion_storage, &respuesta_end, sizeof(int), MSG_WAITALL);
-            
-            if (recv_result > 0) {
-                log_debug(worker_logger, "[FIX] END confirmado por Storage (respuesta=%d)", respuesta_end);
-            } else {
-                log_error(worker_logger, "[FIX] Error al recibir confirmación de END: %s", strerror(errno));
-            }
-        } else {
-            log_error(worker_logger, "[FIX] Error al enviar END: %s", strerror(errno));
-        }
-    }
-    
     if (file)
     {
         fclose(file);

@@ -1144,9 +1144,10 @@ int reservar_bloque_fisico_libre(int query_id, t_log *logger)
     // Bloque 0 reservado para initial_file:BASE
     for (int i = 1; i < cantidad_bloques; i++)
     {
+        pthread_mutex_lock(&mutex_bitmap);
+        
         if (!bitarray_test_bit(bitmap, i))
         {
-            pthread_mutex_lock(&mutex_bitmap);
             bitarray_set_bit(bitmap, i);
             msync(bitmap_mmap_ptr, bitmap_bytes, MS_SYNC);
             pthread_mutex_unlock(&mutex_bitmap);
@@ -1157,6 +1158,8 @@ int reservar_bloque_fisico_libre(int query_id, t_log *logger)
 
             return i;
         }
+        
+        pthread_mutex_unlock(&mutex_bitmap);
     }
 
     log_error(logger, "No hay bloques físicos libres disponibles");
