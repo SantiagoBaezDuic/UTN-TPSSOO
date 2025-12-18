@@ -16,6 +16,7 @@ static void registrar_worker_ejecutando(int socket, int tarea_id, int tarea_prio
 static void remover_worker_ejecutando(int socket);
 static void actualizar_prioridad_ejecutando(int tarea_id, int nueva_prioridad);
 static void *enviar_tarea_a_worker(t_attend_client_data *arg, t_tarea *tarea, int socket_worker);
+static void limpiar_reservas_worker(t_list *lista_tareas, int socket_worker);
 
 void *serializar_paquete(t_paquete *paquete, int bytes)
 {
@@ -456,15 +457,18 @@ void *atender_query(t_attend_client_data *arg)
     solicitud->Id = arg->Id;
     solicitud->PC = 0;
     solicitud->fd_socket = fd_cliente;
+    solicitud->worker_reservado = -1;  // No reservada inicialmente
 
-    // ✅ Log obligatorio: Conexión de Query Control
+    // Asignar a lista y loguear DENTRO del mutex para evitar race condition en logs
+    pthread_mutex_lock(&mutex_tareas);
+    
+    // ✅ Log obligatorio: Conexión de Query Control (dentro del mutex para orden correcto)
     log_info(logger, "## Se conecta un Query Control para ejecutar la Query %s con prioridad %d - Id asignado: %d. Nivel multiprocesamiento %d",
              solicitud->file_path,
              solicitud->prioridad,
              solicitud->Id,
              list_size(data->lista_worker));
-
-    pthread_mutex_lock(&mutex_tareas);
+    
     list_add_in_index(data->lista_tareas, 0, solicitud);
     list_add_in_index(data->lista_query, 0, (void *)(intptr_t)fd_cliente);
     pthread_cond_signal(&cond_tareas);
@@ -683,6 +687,11 @@ void *recibir_resultado(void *arg)
                               data->tarea->Id, data->socket_cliente);
                 }
             }
+            
+            // Limpiar cualquier tarea reservada para este worker
+            pthread_mutex_lock(&mutex_tareas);
+            limpiar_reservas_worker(data->lista_tareas, data->socket_cliente);
+            pthread_mutex_unlock(&mutex_tareas);
             
             // Remover de workers_ejecutando
             remover_worker_ejecutando(data->socket_cliente);
@@ -1021,6 +1030,7 @@ static void registrar_worker_ejecutando(int socket, int tarea_id, int tarea_prio
     w->fd_query_control = fd_query_control;
     w->qc_desconectado = qc_desconectado;
     w->desalojo_enviado = false;
+    w->tarea_reservada_id = -1;  // Sin tarea reservada inicialmente
     
     pthread_mutex_lock(&mutex_ejecutando);
     list_add(workers_ejecutando, w);
@@ -1056,6 +1066,18 @@ static void actualizar_prioridad_ejecutando(int tarea_id, int nueva_prioridad) {
         }
     }
     pthread_mutex_unlock(&mutex_ejecutando);
+}
+
+// Limpiar reservas de un worker que murió (llamar con mutex_tareas tomado)
+static void limpiar_reservas_worker(t_list *lista_tareas, int socket_worker) {
+    if (!lista_tareas) return;
+    
+    for (int i = 0; i < list_size(lista_tareas); i++) {
+        t_tarea *t = list_get(lista_tareas, i);
+        if (t && t->worker_reservado == socket_worker) {
+            t->worker_reservado = -1;  // Liberar la reserva
+        }
+    }
 }
 
 // =====================================================================
@@ -1129,9 +1151,61 @@ void *algoritmo_fifo(t_attend_client_data *arg)
 
 void *algoritmo_aging(t_attend_client_data *arg)
 {
+    // Obtener el primer worker libre
+    int socket_worker = (int)(intptr_t)list_get(arg->lista_worker, 0);
+    
+    // Ordenar tareas por prioridad
     list_sort(arg->lista_tareas, prioridad_menor);
-    t_tarea *tarea = list_remove(arg->lista_tareas, 0);
-    int socket_worker = (int)(intptr_t)list_remove(arg->lista_worker, 0);
+    
+    // Buscar tarea a asignar:
+    // 1. Primero buscar si hay una tarea RESERVADA para este worker
+    // 2. Si no, buscar la mejor tarea NO reservada
+    t_tarea *tarea = NULL;
+    int indice_tarea = -1;
+    
+    // Buscar tarea reservada para este worker
+    for (int i = 0; i < list_size(arg->lista_tareas); i++)
+    {
+        t_tarea *t = list_get(arg->lista_tareas, i);
+        if (t && t->worker_reservado == socket_worker)
+        {
+            tarea = t;
+            indice_tarea = i;
+            log_debug(arg->logger, "Worker %d tiene tarea %d reservada", socket_worker, t->Id);
+            break;
+        }
+    }
+    
+    // Si no hay tarea reservada, buscar la mejor tarea NO reservada
+    if (!tarea)
+    {
+        for (int i = 0; i < list_size(arg->lista_tareas); i++)
+        {
+            t_tarea *t = list_get(arg->lista_tareas, i);
+            if (t && t->worker_reservado == -1)  // No reservada para otro worker
+            {
+                tarea = t;
+                indice_tarea = i;
+                break;
+            }
+        }
+    }
+    
+    // Si todas las tareas están reservadas para OTROS workers, no asignar nada
+    if (!tarea)
+    {
+        log_debug(arg->logger, "Worker %d: todas las tareas están reservadas para otros workers", socket_worker);
+        pthread_mutex_unlock(&mutex_workers);
+        pthread_mutex_unlock(&mutex_tareas);
+        return NULL;
+    }
+    
+    // Remover tarea y worker de las listas
+    list_remove(arg->lista_tareas, indice_tarea);
+    list_remove(arg->lista_worker, 0);
+    
+    // Limpiar la reserva (ya que estamos asignando)
+    tarea->worker_reservado = -1;
 
     pthread_mutex_unlock(&mutex_workers);
     pthread_mutex_unlock(&mutex_tareas);
@@ -1203,7 +1277,18 @@ void *planificador(void *arg)
         {
             // Ordenar tareas por prioridad
             list_sort(data->lista_tareas, prioridad_menor);
-            t_tarea *mejor_tarea = list_get(data->lista_tareas, 0);
+            
+            // Buscar la mejor tarea NO reservada para otro worker
+            t_tarea *mejor_tarea = NULL;
+            for (int i = 0; i < list_size(data->lista_tareas); i++)
+            {
+                t_tarea *t = list_get(data->lista_tareas, i);
+                if (t && t->worker_reservado == -1)  // Solo tareas no reservadas
+                {
+                    mejor_tarea = t;
+                    break;
+                }
+            }
             
             if (mejor_tarea)
             {
@@ -1235,6 +1320,11 @@ void *planificador(void *arg)
                 {
                     log_info(data->logger, "## Se desaloja la Query %d (%d) del Worker %d - Motivo: PRIORIDAD",
                              peor_worker->tarea_id, peor_worker->tarea_prioridad, peor_worker->socket);
+                    
+                    // RESERVAR la tarea para este worker
+                    mejor_tarea->worker_reservado = peor_worker->socket;
+                    log_debug(data->logger, "Tarea %d reservada para Worker %d", 
+                              mejor_tarea->Id, peor_worker->socket);
                     
                     // Marcar como desalojo enviado para no enviar múltiples veces
                     peor_worker->desalojo_enviado = true;
@@ -1412,6 +1502,7 @@ t_tarea *recibir_tarea(int socket_master)
     CHECK_NEG1(ret, "recv contenido file_path");
 
     tarea->file_path[len - 1] = '\0';
+    tarea->worker_reservado = -1;  // No reservada inicialmente
 
     return tarea;
 }
@@ -1567,6 +1658,7 @@ t_tarea *recibir_tarea_sin_codigo(int socket_cliente)
     CHECK_NEG1(ret, "recv contenido file_path sin codigo");
 
     tarea->file_path[len - 1] = '\0';
+    tarea->worker_reservado = -1;  // No reservada inicialmente
 
     return tarea;
 }
