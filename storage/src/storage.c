@@ -569,7 +569,8 @@ void *atender_create(void *arg)
     else if (resultado == 1)
     {
         send(fd_cliente, &codigo_error, sizeof(int), 0);
-        log_error(logger, "##%d - CREATE fallido: %s:%s ya existe", query_id, nombre, tag);
+        log_error(logger, "##%d - No se puede crear %s:%s - FILE ya existente", query_id, nombre, tag);
+        // log_error(logger, "##%d - CREATE fallido: %s:%s ya existe", query_id, nombre, tag);
     }
     else
     {
@@ -606,7 +607,8 @@ int crear_file(const char *nombre_archivo, const char *tag_inicial)
     struct stat st;
     if (stat(path_tag, &st) == 0)
     {
-        log_error(storage_logger, "El file:tag %s:%s ya existe", nombre_archivo, tag_inicial);
+        log_error(storage_logger, "No se puede crear %s:%s - FILE ya existente", nombre_archivo, tag_inicial);
+        // log_error(storage_logger, "El file:tag %s:%s ya existe", nombre_archivo, tag_inicial);
         return 1; // ya existe
     }
 
@@ -1911,7 +1913,8 @@ void *atender_tag(void *arg)
     struct stat st;
     if (stat(path_dst, &st) == 0)
     {
-        log_error(logger, "TAG fallido: %s:%s ya existe", nombre_archivo, tag_destino);
+        log_error(logger, "No se puede crear %s:%s - TAG existente", nombre_archivo, tag_destino);
+        // log_error(logger, "TAG fallido: %s:%s ya existe", nombre_archivo, tag_destino);
         send(fd_cliente, &codigo_error, sizeof(int), 0);
         goto finalizar;
     }

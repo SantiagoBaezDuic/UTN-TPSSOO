@@ -332,8 +332,9 @@ int flush_file_tag(char* file_tag, int conexion_storage, t_log* logger) {
                 return -2;  // Desalojo
             }
             if (flush_result != 0) {
-                log_error(logger, "Error al hacer flush de página %d del archivo %s", 
-                         pagina->numero_pagina, file_tag);
+                log_error(logger, "Error al hacer flush - archivo COMMITED");
+                // log_error(logger, "Error al hacer flush de página %d del archivo %s", 
+                //          pagina->numero_pagina, file_tag);
                 return -1;
             }
         }
@@ -382,7 +383,8 @@ int handle_create(char **tokens, int conexion_storage, t_log *worker_logger) {
     }
 
     if (respuesta != 0) {
-        log_error(worker_logger, "CREATE: Error en Storage para %s (respuesta: %d)", full_tag, respuesta);
+        log_error(worker_logger, "Error al crear %s - FILE ya existente", full_tag);
+        // log_error(worker_logger, "CREATE: Error en Storage para %s (respuesta: %d)", full_tag, respuesta);
         return -1;
     }
 
@@ -656,10 +658,21 @@ int handle_write(char **tokens, int conexion_storage, t_log *worker_logger) {
                          numero_pagina, file_tag);
             }
             
-            // 4. Crear entrada en tabla de páginas (usar file_tag completo)
-            pagina = crear_entrada_pagina(numero_pagina, marco, file_tag);
-            t_list* tabla = obtener_tabla(file_tag);
-            list_add(tabla, pagina);
+            // 4. Reutilizar entrada existente o crear nueva
+            pagina = buscar_pagina_en_tabla(file_tag, numero_pagina);
+            if (pagina) {
+                // Reutilizar entrada existente (estaba con presente=0)
+                pagina->marco = marco;
+                pagina->presente = 1;
+                pagina->modificado = 0;
+                pagina->bit_uso = 0;
+                pagina->ultimo_acceso = time(NULL);
+            } else {
+                // Crear nueva entrada solo si no existe
+                pagina = crear_entrada_pagina(numero_pagina, marco, file_tag);
+                t_list* tabla = obtener_tabla(file_tag);
+                list_add(tabla, pagina);
+            }
             pthread_mutex_lock(&mutex_paginas_en_memoria);
             list_add(paginas_en_memoria, pagina);
             pthread_mutex_unlock(&mutex_paginas_en_memoria);
@@ -916,6 +929,9 @@ int handle_read(char **tokens, int conexion_storage, t_log *worker_logger) {
         entrada_pagina_t* pagina = buscar_pagina_en_memoria(file_tag, numero_pagina);
 
         if (!pagina) {
+            // Log obligatorio: Memory Miss
+            log_info(worker_logger, "Query %d: - Memoria Miss - File: %s - Tag: %s - Pagina: %d",
+                     obtener_query_id(), parts[0], parts[1], numero_pagina);
 
             int marco = obtener_marco_libre(memoria_worker);
             if (marco == -1) {
@@ -928,6 +944,22 @@ int handle_read(char **tokens, int conexion_storage, t_log *worker_logger) {
                     goto error_read;
                 }
 
+                // Separar file y tag de la víctima para el log
+                char *victima_file, *victima_tag;
+                separar_file_tag(victima->nombre_archivo, &victima_file, &victima_tag);
+                
+                // Log obligatorio: Reemplazo Algoritmo
+                log_info(worker_logger, "## Query %d: Se reemplaza la página %s:%s/%d por la %s:%s/%d",
+                         obtener_query_id(), victima_file, victima_tag, victima->numero_pagina,
+                         parts[0], parts[1], numero_pagina);
+                
+                // Log obligatorio: Liberación de Marco
+                log_info(worker_logger, "Query %d: Se libera el Marco: %d perteneciente al - File: %s - Tag: %s",
+                         obtener_query_id(), victima->marco, victima_file, victima_tag);
+                
+                free(victima_file);
+                free(victima_tag);
+
                 if (victima->modificado) {
                     if (flush_pagina_a_storage(victima, conexion_storage) != 0) {
                         log_error(worker_logger, "READ: Error en flush de página víctima");
@@ -939,6 +971,10 @@ int handle_read(char **tokens, int conexion_storage, t_log *worker_logger) {
                 victima->presente = 0;
                 list_remove_element(paginas_en_memoria, victima);
             }
+
+            // Log obligatorio: Se asigna el Marco
+            log_info(worker_logger, "Query %d: Se asigna el Marco: %d a la Página: %d perteneciente al - File: %s - Tag: %s",
+                     obtener_query_id(), marco, numero_pagina, parts[0], parts[1]);
 
             // -----------------------
             //   PEDIR BLOQUE A STORAGE
@@ -989,14 +1025,25 @@ int handle_read(char **tokens, int conexion_storage, t_log *worker_logger) {
                 goto error_read;
             }
 
-            pagina = crear_entrada_pagina(numero_pagina, marco, file_tag);
-            t_list* tabla = obtener_tabla(file_tag);
-            if (!tabla) {
-                crear_tabla_para_archivo(file_tag);
-                tabla = obtener_tabla(file_tag);
+            // Reutilizar entrada existente o crear nueva
+            pagina = buscar_pagina_en_tabla(file_tag, numero_pagina);
+            if (pagina) {
+                // Reutilizar entrada existente (estaba con presente=0)
+                pagina->marco = marco;
+                pagina->presente = 1;
+                pagina->modificado = 0;
+                pagina->bit_uso = 0;
+                pagina->ultimo_acceso = time(NULL);
+            } else {
+                // Crear nueva entrada solo si no existe
+                pagina = crear_entrada_pagina(numero_pagina, marco, file_tag);
+                t_list* tabla = obtener_tabla(file_tag);
+                if (!tabla) {
+                    crear_tabla_para_archivo(file_tag);
+                    tabla = obtener_tabla(file_tag);
+                }
+                list_add(tabla, pagina);
             }
-
-            list_add(tabla, pagina);
 
             pthread_mutex_lock(&mutex_paginas_en_memoria);
             list_add(paginas_en_memoria, pagina);
@@ -1101,7 +1148,8 @@ int handle_tag(char **tokens, int conexion_storage, t_log *worker_logger) {
     }
 
     if (respuesta != 0) {
-        log_error(worker_logger, "TAG: Error en Storage (respuesta: %d)", respuesta);
+        log_error(worker_logger, "Error al crear %s - TAG existente", tokens[2]);
+        // log_error(worker_logger, "TAG: Error en Storage (respuesta: %d)", respuesta);
         string_array_destroy(origen_parts);
         string_array_destroy(destino_parts);
         return -1;

@@ -17,6 +17,10 @@ static void remover_worker_ejecutando(int socket);
 static void actualizar_prioridad_ejecutando(int tarea_id, int nueva_prioridad);
 static void *enviar_tarea_a_worker(t_attend_client_data *arg, t_tarea *tarea, int socket_worker);
 static void limpiar_reservas_worker(t_list *lista_tareas, int socket_worker);
+static void verificar_qc_desconectados(t_log *logger);
+
+// Forward declaration para función de comparación
+bool prioridad_menor(void *tarea1, void *tarea2);
 
 void *serializar_paquete(t_paquete *paquete, int bytes)
 {
@@ -469,7 +473,12 @@ void *atender_query(t_attend_client_data *arg)
              solicitud->Id,
              list_size(data->lista_worker));
     
-    list_add_in_index(data->lista_tareas, 0, solicitud);
+    // FIFO: agregar al final | AGING: agregar al final y luego ordenar
+    list_add(data->lista_tareas, solicitud);
+    if (strcmp(data->algoritmo, "AGING") == 0) {
+        list_sort(data->lista_tareas, prioridad_menor);
+    }
+    
     list_add_in_index(data->lista_query, 0, (void *)(intptr_t)fd_cliente);
     pthread_cond_signal(&cond_tareas);
     pthread_mutex_unlock(&mutex_tareas);
@@ -1217,7 +1226,32 @@ void *algoritmo_aging(t_attend_client_data *arg)
 // NUEVA IMPLEMENTACIÓN: Planificador Unificado
 // =====================================================================
 
-void *planificador(void *arg)
+// =====================================================================
+// FUNCIÓN AUXILIAR: Verificar desconexiones de QC
+// =====================================================================
+static void verificar_qc_desconectados(t_log *logger) {
+    pthread_mutex_lock(&mutex_ejecutando);
+    for (int i = 0; i < list_size(workers_ejecutando); i++)
+    {
+        t_worker_ejecutando *w = list_get(workers_ejecutando, i);
+        if (w && w->qc_desconectado && *w->qc_desconectado && !w->desalojo_enviado)
+        {
+            log_info(logger, "## Se desaloja la Query %d (%d) del Worker %d - Motivo: DESCONEXION_QC",
+                     w->tarea_id, w->tarea_prioridad, w->socket);
+            
+            w->desalojo_enviado = true;
+            
+            int cod_op = DESALOJO;
+            send(w->socket, &cod_op, sizeof(int), MSG_NOSIGNAL);
+        }
+    }
+    pthread_mutex_unlock(&mutex_ejecutando);
+}
+
+// =====================================================================
+// PLANIFICADOR FIFO (Simple y sin desalojos)
+// =====================================================================
+void *planificador_fifo(void *arg)
 {
     t_attend_client_data *data = (t_attend_client_data *)arg;
     
@@ -1226,13 +1260,52 @@ void *planificador(void *arg)
         workers_ejecutando = list_create();
     }
     
-    log_info(data->logger, "Planificador iniciado con algoritmo: %s", data->algoritmo);
-    
-    // Timestamp del último aging
-    uint64_t ultimo_aging = 0;
-    if (strcmp(data->algoritmo, "AGING") == 0) {
-        ultimo_aging = (uint64_t)time(NULL) * 1000;  // En milisegundos
+    log_info(data->logger, "Planificador FIFO iniciado");
+
+    while (1)
+    {
+        pthread_mutex_lock(&mutex_tareas);
+        pthread_mutex_lock(&mutex_workers);
+
+        // Verificar desconexiones de QC
+        verificar_qc_desconectados(data->logger);
+
+        log_debug(data->logger, "Planificador FIFO: tareas=%d, workers=%d",
+                 list_size(data->lista_tareas),
+                 list_size(data->lista_worker));
+
+        // Si no hay tareas o workers, esperar
+        if (list_size(data->lista_tareas) == 0 || list_size(data->lista_worker) == 0)
+        {
+            pthread_mutex_unlock(&mutex_workers);
+            pthread_cond_wait(&cond_tareas, &mutex_tareas);
+            pthread_mutex_unlock(&mutex_tareas);
+            continue;
+        }
+
+        // FIFO: sacar del principio (orden de llegada)
+        algoritmo_fifo(data);
     }
+
+    return NULL;
+}
+
+// =====================================================================
+// PLANIFICADOR AGING (Con aging, desalojos y reservas)
+// =====================================================================
+void *planificador_aging(void *arg)
+{
+    t_attend_client_data *data = (t_attend_client_data *)arg;
+    
+    // Inicializar lista de workers ejecutando
+    if (!workers_ejecutando) {
+        workers_ejecutando = list_create();
+    }
+    
+    log_info(data->logger, "Planificador AGING iniciado con tiempo=%d", data->tiempo);
+    
+    // Contador de ticks para aging periódico
+    static uint64_t ticks_aging = 0;
 
     while (1)
     {
@@ -1242,19 +1315,14 @@ void *planificador(void *arg)
         // =====================================================
         // PASO 1: AGING - Bajar prioridad de tareas EN COLA
         // =====================================================
-        if (strcmp(data->algoritmo, "AGING") == 0 && data->tiempo > 0)
+        if (data->tiempo > 0)
         {
-            uint64_t ahora = (uint64_t)time(NULL) * 1000;
-            
-            // Usar usleep para timing más preciso si es necesario
-            // Por ahora usamos seconds-based timing
-            static uint64_t ticks_aging = 0;
             ticks_aging++;
             
-            // Cada ~TIEMPO_AGING iteraciones del loop (aproximado)
-            // Para timing más preciso, usar gettimeofday o clock_gettime
+            // Cada ~TIEMPO_AGING iteraciones del loop
             if (ticks_aging % (data->tiempo / 10 + 1) == 0)
             {
+                bool hubo_cambios = false;
                 for (int i = 0; i < list_size(data->lista_tareas); i++)
                 {
                     t_tarea *t = list_get(data->lista_tareas, i);
@@ -1264,24 +1332,29 @@ void *planificador(void *arg)
                         t->prioridad--;
                         log_info(data->logger, "##%d Cambio de prioridad: %d - %d",
                                  t->Id, prio_anterior, t->prioridad);
+                        hubo_cambios = true;
                     }
+                }
+                
+                // Reordenar si hubo cambios de prioridad
+                if (hubo_cambios) {
+                    list_sort(data->lista_tareas, prioridad_menor);
                 }
             }
         }
 
         // =====================================================
-        // PASO 2: DESALOJO - Verificar si hay que desalojar workers
+        // PASO 2: Verificar desconexiones de QC
         // =====================================================
-        if (strcmp(data->algoritmo, "AGING") == 0 && 
-            list_size(data->lista_tareas) > 0)
+        verificar_qc_desconectados(data->logger);
+
+        // =====================================================
+        // PASO 3: DESALOJO - Verificar si hay que desalojar workers
+        // =====================================================
+        if (list_size(data->lista_tareas) > 0)
         {
-            // Ordenar tareas por prioridad
-            if(strcmp(data->algoritmo, "AGING") == 0 && list_size(data->lista_tareas) > 0)
-            {
-                list_sort(data->lista_tareas, prioridad_menor);
-            }
-            
             // Buscar la mejor tarea NO reservada para otro worker
+            // (La lista ya está ordenada por prioridad)
             t_tarea *mejor_tarea = NULL;
             for (int i = 0; i < list_size(data->lista_tareas); i++)
             {
@@ -1299,7 +1372,6 @@ void *planificador(void *arg)
                 
                 // Buscar el worker ejecutando con PEOR prioridad (mayor número)
                 t_worker_ejecutando *peor_worker = NULL;
-                int indice_peor = -1;
                 
                 for (int i = 0; i < list_size(workers_ejecutando); i++)
                 {
@@ -1312,7 +1384,6 @@ void *planificador(void *arg)
                             if (!peor_worker || w->tarea_prioridad > peor_worker->tarea_prioridad)
                             {
                                 peor_worker = w;
-                                indice_peor = i;
                             }
                         }
                     }
@@ -1340,35 +1411,15 @@ void *planificador(void *arg)
                 pthread_mutex_unlock(&mutex_ejecutando);
             }
         }
-        
-        // =====================================================
-        // PASO 3: Verificar desconexiones de QC para FIFO y AGING
-        // =====================================================
-        pthread_mutex_lock(&mutex_ejecutando);
-        for (int i = 0; i < list_size(workers_ejecutando); i++)
-        {
-            t_worker_ejecutando *w = list_get(workers_ejecutando, i);
-            if (w && w->qc_desconectado && *w->qc_desconectado && !w->desalojo_enviado)
-            {
-                log_info(data->logger, "## Se desaloja la Query %d (%d) del Worker %d - Motivo: DESCONEXION_QC",
-                         w->tarea_id, w->tarea_prioridad, w->socket);
-                
-                w->desalojo_enviado = true;
-                
-                int cod_op = DESALOJO;
-                send(w->socket, &cod_op, sizeof(int), MSG_NOSIGNAL);
-            }
-        }
-        pthread_mutex_unlock(&mutex_ejecutando);
 
         // =====================================================
         // PASO 4: ASIGNACIÓN - Asignar tareas a workers libres
         // =====================================================
-        log_debug(data->logger, "Planificador: tareas=%d, workers=%d",
+        log_debug(data->logger, "Planificador AGING: tareas=%d, workers=%d",
                  list_size(data->lista_tareas),
                  list_size(data->lista_worker));
 
-        // Si no hay tareas o workers, esperar
+        // Si no hay tareas o workers, esperar con timeout para aging periódico
         if (list_size(data->lista_tareas) == 0 || list_size(data->lista_worker) == 0)
         {
             pthread_mutex_unlock(&mutex_workers);
@@ -1387,25 +1438,32 @@ void *planificador(void *arg)
             continue;
         }
 
-        log_debug(data->logger, "Planificador asignando tarea...");
+        log_debug(data->logger, "Planificador AGING asignando tarea...");
 
-        if (strcmp(data->algoritmo, "FIFO") == 0)
-        {
-            algoritmo_fifo(data);
-        }
-        else if (strcmp(data->algoritmo, "AGING") == 0)
-        {
-            algoritmo_aging(data);
-        }
-        else
-        {
-            algoritmo_fifo(data);
-        }
+        // Asignar con prioridad y reservas
+        algoritmo_aging(data);
         
-        // Nota: Los mutex ya fueron liberados por algoritmo_fifo/algoritmo_aging
+        // Nota: Los mutex ya fueron liberados por algoritmo_aging
     }
 
     return NULL;
+}
+
+// =====================================================================
+// SELECTOR DE PLANIFICADOR (wrapper para compatibilidad)
+// =====================================================================
+void *planificador(void *arg)
+{
+    t_attend_client_data *data = (t_attend_client_data *)arg;
+    
+    if (strcmp(data->algoritmo, "FIFO") == 0) {
+        return planificador_fifo(arg);
+    } else if (strcmp(data->algoritmo, "AGING") == 0) {
+        return planificador_aging(arg);
+    } else {
+        log_error(data->logger, "Algoritmo desconocido: %s. Usando FIFO por defecto.", data->algoritmo);
+        return planificador_fifo(arg);
+    }
 }
 
 void liberar_tarea(t_tarea *tarea)
